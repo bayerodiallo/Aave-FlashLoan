@@ -62,6 +62,17 @@ contract AaveV3LeverageFlashLoan {
     uint256 public constant MIN_TARGET_HEALTH_FACTOR = 1.5e18;
     uint256 public constant MAX_DEADLINE_WINDOW = 5 minutes;
 
+    struct LeverageParams {
+        address account;
+        address debtAsset;
+        address collateralAsset;
+        uint256 flashLoanAmount;
+        uint256 minCollateralOut;
+        uint256 minHealthFactor;
+        uint256 deadline;
+        bytes path;
+    }
+
     IAaveV3PoolLeverage public immutable aavePool;
     IUniswapV3SwapRouterLeverage public immutable swapRouter;
 
@@ -144,16 +155,17 @@ contract AaveV3LeverageFlashLoan {
         bytes memory path = swapPath;
         _validatePath(path, debtAsset, collateralAsset);
 
-        bytes memory params = abi.encode(
-            msg.sender,
-            debtAsset,
-            collateralAsset,
-            flashLoanAmount,
-            minCollateralOut,
-            minHealthFactor,
-            deadline,
-            path
-        );
+        LeverageParams memory request = LeverageParams({
+            account: msg.sender,
+            debtAsset: debtAsset,
+            collateralAsset: collateralAsset,
+            flashLoanAmount: flashLoanAmount,
+            minCollateralOut: minCollateralOut,
+            minHealthFactor: minHealthFactor,
+            deadline: deadline,
+            path: path
+        });
+        bytes memory params = abi.encode(request);
 
         flashLoanActive = true;
         activeAccount = msg.sender;
@@ -221,45 +233,52 @@ contract AaveV3LeverageFlashLoan {
             revert UnexpectedFlashLoanData();
         }
 
-        (
-            address account,
-            address debtAsset,
-            address collateralAsset,
-            uint256 flashLoanAmount,
-            uint256 minCollateralOut,
-            ,
-            uint256 deadline,
-            bytes memory path
-        ) = abi.decode(
-            params,
-            (address, address, address, uint256, uint256, uint256, uint256, bytes)
-        );
+        LeverageParams memory request = abi.decode(params, (LeverageParams));
 
         if (
-            account != activeAccount ||
-            assets[0] != debtAsset ||
-            amounts[0] != flashLoanAmount
+            request.account != activeAccount ||
+            assets[0] != request.debtAsset ||
+            amounts[0] != request.flashLoanAmount
         ) {
             revert UnexpectedFlashLoanData();
         }
-        _validatePath(path, debtAsset, collateralAsset);
+        _executeLeverageCallback(request);
+        return true;
+    }
 
-        uint256 collateralBalanceBefore = IERC20Leverage(collateralAsset)
+    function _executeLeverageCallback(
+        LeverageParams memory request
+    ) private {
+        _validatePath(
+            request.path,
+            request.debtAsset,
+            request.collateralAsset
+        );
+
+        uint256 collateralBalanceBefore = IERC20Leverage(
+            request.collateralAsset
+        )
             .balanceOf(address(this));
 
-        _setApproval(debtAsset, address(swapRouter), flashLoanAmount);
+        _setApproval(
+            request.debtAsset,
+            address(swapRouter),
+            request.flashLoanAmount
+        );
         uint256 routerReportedOut = swapRouter.exactInput(
             IUniswapV3SwapRouterLeverage.ExactInputParams({
-                path: path,
+                path: request.path,
                 recipient: address(this),
-                deadline: deadline,
-                amountIn: flashLoanAmount,
-                amountOutMinimum: minCollateralOut
+                deadline: request.deadline,
+                amountIn: request.flashLoanAmount,
+                amountOutMinimum: request.minCollateralOut
             })
         );
-        _setApproval(debtAsset, address(swapRouter), 0);
+        _setApproval(request.debtAsset, address(swapRouter), 0);
 
-        uint256 collateralBalanceAfter = IERC20Leverage(collateralAsset)
+        uint256 collateralBalanceAfter = IERC20Leverage(
+            request.collateralAsset
+        )
             .balanceOf(address(this));
         if (collateralBalanceAfter < collateralBalanceBefore) {
             revert SwapBalanceMismatch(routerReportedOut, 0);
@@ -268,16 +287,27 @@ contract AaveV3LeverageFlashLoan {
         if (routerReportedOut != collateralReceived) {
             revert SwapBalanceMismatch(routerReportedOut, collateralReceived);
         }
-        if (collateralReceived < minCollateralOut) {
-            revert SwapOutputTooLow(collateralReceived, minCollateralOut);
+        if (collateralReceived < request.minCollateralOut) {
+            revert SwapOutputTooLow(
+                collateralReceived,
+                request.minCollateralOut
+            );
         }
 
-        _setApproval(collateralAsset, address(aavePool), collateralReceived);
-        aavePool.supply(collateralAsset, collateralReceived, account, 0);
-        _setApproval(collateralAsset, address(aavePool), 0);
+        _setApproval(
+            request.collateralAsset,
+            address(aavePool),
+            collateralReceived
+        );
+        aavePool.supply(
+            request.collateralAsset,
+            collateralReceived,
+            request.account,
+            0
+        );
+        _setApproval(request.collateralAsset, address(aavePool), 0);
 
         callbackCollateralOut = collateralReceived;
-        return true;
     }
 
     function _validatePath(
