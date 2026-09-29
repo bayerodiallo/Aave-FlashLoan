@@ -130,13 +130,8 @@ contract AaveV3LeverageFlashLoan {
     /// @notice Adds collateral to the caller's existing Aave V3 position.
     /// @dev The caller must have delegated enough variable borrowing power to
     /// this contract on the debt asset's variable debt token.
-    /// @param debtAsset The asset borrowed from Aave and left as variable debt.
-    /// @param collateralAsset The asset bought and supplied as collateral.
-    /// @param flashLoanAmount Amount borrowed from Aave.
-    /// @param minCollateralOut Minimum collateral tokens accepted from the swap.
-    /// @param minHealthFactor Required post-transaction health factor, in 1e18 units.
-    /// @param deadline Short expiry for the Uniswap V3 swap.
-    /// @param swapPath Uniswap V3 encoded path from debtAsset to collateralAsset.
+    /// @param input Assets, amount, slippage bound, health-factor target, expiry,
+    /// and encoded Uniswap V3 path for the operation.
     function increaseLeverage(LeverageRequest calldata input) external {
         if (flashLoanActive) revert FlashLoanCallbackRejected();
         if (
