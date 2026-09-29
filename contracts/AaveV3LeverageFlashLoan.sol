@@ -62,6 +62,16 @@ contract AaveV3LeverageFlashLoan {
     uint256 public constant MIN_TARGET_HEALTH_FACTOR = 1.5e18;
     uint256 public constant MAX_DEADLINE_WINDOW = 5 minutes;
 
+    struct LeverageRequest {
+        address debtAsset;
+        address collateralAsset;
+        uint256 flashLoanAmount;
+        uint256 minCollateralOut;
+        uint256 minHealthFactor;
+        uint256 deadline;
+        bytes path;
+    }
+
     struct LeverageParams {
         address account;
         address debtAsset;
@@ -127,56 +137,59 @@ contract AaveV3LeverageFlashLoan {
     /// @param minHealthFactor Required post-transaction health factor, in 1e18 units.
     /// @param deadline Short expiry for the Uniswap V3 swap.
     /// @param swapPath Uniswap V3 encoded path from debtAsset to collateralAsset.
-    function increaseLeverage(
-        address debtAsset,
-        address collateralAsset,
-        uint256 flashLoanAmount,
-        uint256 minCollateralOut,
-        uint256 minHealthFactor,
-        uint256 deadline,
-        bytes calldata swapPath
-    ) external {
+    function increaseLeverage(LeverageRequest calldata input) external {
         if (flashLoanActive) revert FlashLoanCallbackRejected();
-        if (debtAsset == address(0) || collateralAsset == address(0)) {
+        if (
+            input.debtAsset == address(0) ||
+            input.collateralAsset == address(0)
+        ) {
             revert InvalidAddress();
         }
-        if (debtAsset == collateralAsset) revert SameAssetNotSupported();
-        if (flashLoanAmount == 0 || minCollateralOut == 0) revert InvalidAmount();
-        if (minHealthFactor < MIN_TARGET_HEALTH_FACTOR) {
+        if (input.debtAsset == input.collateralAsset) {
+            revert SameAssetNotSupported();
+        }
+        if (input.flashLoanAmount == 0 || input.minCollateralOut == 0) {
+            revert InvalidAmount();
+        }
+        if (input.minHealthFactor < MIN_TARGET_HEALTH_FACTOR) {
             revert InvalidHealthFactor();
         }
         if (
-            deadline < block.timestamp ||
-            deadline - block.timestamp > MAX_DEADLINE_WINDOW
+            input.deadline < block.timestamp ||
+            input.deadline - block.timestamp > MAX_DEADLINE_WINDOW
         ) {
             revert InvalidDeadline();
         }
 
-        bytes memory path = swapPath;
-        _validatePath(path, debtAsset, collateralAsset);
+        bytes memory path = input.path;
+        _validatePath(path, input.debtAsset, input.collateralAsset);
 
         LeverageParams memory request = LeverageParams({
             account: msg.sender,
-            debtAsset: debtAsset,
-            collateralAsset: collateralAsset,
-            flashLoanAmount: flashLoanAmount,
-            minCollateralOut: minCollateralOut,
-            minHealthFactor: minHealthFactor,
-            deadline: deadline,
+            debtAsset: input.debtAsset,
+            collateralAsset: input.collateralAsset,
+            flashLoanAmount: input.flashLoanAmount,
+            minCollateralOut: input.minCollateralOut,
+            minHealthFactor: input.minHealthFactor,
+            deadline: input.deadline,
             path: path
         });
+        _startFlashLoan(request);
+    }
+
+    function _startFlashLoan(LeverageParams memory request) private {
         bytes memory params = abi.encode(request);
 
         flashLoanActive = true;
-        activeAccount = msg.sender;
+        activeAccount = request.account;
         activeParamsHash = keccak256(params);
         callbackCollateralOut = 0;
 
         address[] memory assets = new address[](1);
-        assets[0] = debtAsset;
+        assets[0] = request.debtAsset;
 
         uint256[] memory amounts = new uint256[](1);
-        amounts[0] = flashLoanAmount;
+        amounts[0] = request.flashLoanAmount;
 
         // Aave mode 2 converts this flash loan into variable-rate debt for
         // msg.sender after executeOperation returns.
@@ -188,21 +201,26 @@ contract AaveV3LeverageFlashLoan {
             assets,
             amounts,
             interestRateModes,
-            msg.sender,
+            request.account,
             params,
             0
         );
 
-        (,,,,, uint256 healthFactor) = aavePool.getUserAccountData(msg.sender);
-        if (healthFactor < minHealthFactor) {
-            revert HealthFactorTooLow(healthFactor, minHealthFactor);
+        (,,,,, uint256 healthFactor) = aavePool.getUserAccountData(
+            request.account
+        );
+        if (healthFactor < request.minHealthFactor) {
+            revert HealthFactorTooLow(
+                healthFactor,
+                request.minHealthFactor
+            );
         }
 
         emit LeveragedPositionAdded(
-            msg.sender,
-            debtAsset,
-            collateralAsset,
-            flashLoanAmount,
+            request.account,
+            request.debtAsset,
+            request.collateralAsset,
+            request.flashLoanAmount,
             callbackCollateralOut,
             healthFactor
         );
