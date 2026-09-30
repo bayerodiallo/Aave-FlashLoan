@@ -1,0 +1,1 @@
+- [Solidity compiler setup](solidity-compiler-setup.md) — use the Nix `solc` system package to compile Solidity without adding a root pnpm dependency.

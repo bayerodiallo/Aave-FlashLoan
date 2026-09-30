@@ -44,10 +44,19 @@ tokens are not supported.
    has sufficient Aave borrowing capacity, and the final health factor meets the
    requested threshold.
 
+## Local tests
+
+The mock-based Foundry tests cover the callback flow, variable-debt delegation,
+swap minimum, route endpoints, approval cleanup, and the post-transaction health
+factor guard. From the `contracts` directory, run:
+
+```sh
+forge test --use "$(command -v solc)" --offline
+```
+
 Use a testnet wallet and valueless test tokens only. Never put a seed phrase,
 private key, or wallet credential in this repository or in chat. This code has
-not been audited and has not been deployed or integration-tested against a
-testnet.
+not been audited, and the local mocks do not replace a testnet integration test.
 
 ## References
 
