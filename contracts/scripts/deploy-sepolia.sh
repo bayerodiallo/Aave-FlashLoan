@@ -27,9 +27,18 @@ if [[ "$DEPLOYER" != "$EXPECTED_TEST_WALLET" ]]; then
 fi
 
 echo "Running the historical regression and current Sepolia liquidity preflight..."
-FOUNDRY_PROFILE=sepolia forge test \
-  --use "$(command -v solc)" \
-  --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
+FORGE_TEST_ARGS=(
+  --match-path
+  'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
+)
+
+# Replit provides solc directly; CI runners may let Foundry download the
+# version selected from the Solidity pragmas instead.
+if SOLC_BIN="$(command -v solc)"; then
+  FORGE_TEST_ARGS+=(--use "$SOLC_BIN")
+fi
+
+FOUNDRY_PROFILE=sepolia forge test "${FORGE_TEST_ARGS[@]}"
 
 echo "Preflight passed. Deploying to Sepolia with the designated test wallet..."
 forge create \

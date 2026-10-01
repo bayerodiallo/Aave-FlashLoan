@@ -1,0 +1,33 @@
+name: Deploy contracts to Sepolia
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-sepolia
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: sepolia
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Run preflight and deploy with the designated wallet
+        working-directory: contracts
+        env:
+          SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
+          SEPOLIA_TEST_WALLET_PRIVATE_KEY: ${{ secrets.SEPOLIA_TEST_WALLET_PRIVATE_KEY }}
+        run: ./scripts/deploy-sepolia.sh

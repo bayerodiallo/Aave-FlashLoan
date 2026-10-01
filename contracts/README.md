@@ -166,15 +166,22 @@ SEPOLIA_RPC_URL="https://sepolia.gateway.tenderly.co" \
   --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
 ```
 
-For future testnet deployments, use `contracts/scripts/deploy-sepolia.sh`
-instead of invoking `forge create` directly. It verifies the RPC is chain ID
-11155111, refuses any signer other than the documented test wallet, runs the
-historical regression test and current-block liquidity preflight, and only then
-broadcasts a deployment. The preflight itself does not sign or broadcast. The
-script requires `SEPOLIA_RPC_URL` and the `SEPOLIA_TEST_WALLET_PRIVATE_KEY`
-Replit secret; the test-wallet key is used only for the eventual deployment
-and its designated-address check. The script is intentionally limited to
-Sepolia and the test wallet.
+For future testnet deployments, use the repository's **Deploy contracts to
+Sepolia** GitHub Actions workflow or run `contracts/scripts/deploy-sepolia.sh`
+locally. Do not invoke `forge create` directly. The workflow is manual, only
+runs from `main`, and calls the guarded script as its sole publication step.
+The script verifies the RPC is chain ID 11155111, refuses any signer other than
+the documented test wallet, runs the historical regression test and
+current-block liquidity preflight, and only then broadcasts a deployment. Any
+preflight error stops the workflow before broadcast. The preflight itself does
+not sign or broadcast.
+
+For GitHub Actions, configure `SEPOLIA_RPC_URL` and
+`SEPOLIA_TEST_WALLET_PRIVATE_KEY` as secrets in the `sepolia` GitHub environment.
+For local use, provide those variables in the shell, with the private key
+available through the Replit `SEPOLIA_TEST_WALLET_PRIVATE_KEY` secret. The key
+is used only for the designated-address check and the eventual deployment. The
+script is intentionally limited to Sepolia and the test wallet.
 
 Use a testnet wallet and valueless test tokens only. Never put a seed phrase,
 private key, or wallet credential in this repository or in chat. The live
