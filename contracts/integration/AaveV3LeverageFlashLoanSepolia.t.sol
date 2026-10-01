@@ -4,6 +4,8 @@ pragma solidity ^0.8.24;
 import "../AaveV3LeverageFlashLoan.sol";
 
 interface VmSepolia {
+    function createSelectFork(string calldata url) external returns (uint256 forkId);
+
     function createSelectFork(
         string calldata url,
         uint256 blockNumber
@@ -40,6 +42,45 @@ interface IAavePoolSepolia {
         );
 }
 
+interface IUniswapV3FactorySepolia {
+    function getPool(
+        address tokenA,
+        address tokenB,
+        uint24 fee
+    ) external view returns (address pool);
+}
+
+interface IUniswapV3PoolSepolia {
+    function liquidity() external view returns (uint128);
+
+    function slot0()
+        external
+        view
+        returns (
+            uint160 sqrtPriceX96,
+            int24 tick,
+            uint16 observationIndex,
+            uint16 observationCardinality,
+            uint16 observationCardinalityNext,
+            uint8 feeProtocol,
+            bool unlocked
+        );
+}
+
+interface IUniswapV3QuoterV2Sepolia {
+    function quoteExactInput(
+        bytes memory path,
+        uint256 amountIn
+    )
+        external
+        returns (
+            uint256 amountOut,
+            uint160[] memory sqrtPriceX96AfterList,
+            uint32[] memory initializedTicksCrossedList,
+            uint256 gasEstimate
+        );
+}
+
 /// @notice Historical Sepolia fork regression test for the deployed SwapRouter02.
 /// @dev Forks the block immediately before the documented successful test-wallet
 /// transaction. No private key or broadcast transaction is used.
@@ -64,6 +105,12 @@ contract AaveV3LeverageFlashLoanSepoliaTest {
     address private constant SWAP_ROUTER_02 =
         0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E;
 
+    address private constant UNISWAP_V3_FACTORY =
+        0x0227628f3F023bb0B980b67D528571c95c6DaC1c;
+    address private constant UNISWAP_V3_QUOTER_V2 =
+        0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3;
+
+    uint24 private constant POOL_FEE = 500;
     uint256 private constant LOAN_AMOUNT = 1 ether;
     uint256 private constant MIN_OUTPUT = 0.3 ether;
     uint256 private constant MIN_HEALTH_FACTOR = 1.5e18;
@@ -146,6 +193,52 @@ contract AaveV3LeverageFlashLoanSepoliaTest {
         require(
             healthFactorAfter >= MIN_HEALTH_FACTOR,
             "Resulting health factor is below the requested minimum"
+        );
+    }
+
+    /// @notice Checks live Sepolia deployments and simulates the configured
+    /// DAI/LINK swap without signing or broadcasting a transaction.
+    function testCurrentSepoliaPoolQuoteMeetsMinimum() public {
+        vm.createSelectFork(vm.envString("SEPOLIA_RPC_URL"));
+
+        require(AAVE_POOL.code.length != 0, "Aave Pool missing on Sepolia");
+        require(
+            SWAP_ROUTER_02.code.length != 0,
+            "SwapRouter02 missing on Sepolia"
+        );
+        require(
+            UNISWAP_V3_FACTORY.code.length != 0,
+            "Uniswap V3 factory missing on Sepolia"
+        );
+        require(
+            UNISWAP_V3_QUOTER_V2.code.length != 0,
+            "Uniswap V3 QuoterV2 missing on Sepolia"
+        );
+
+        address pool = IUniswapV3FactorySepolia(UNISWAP_V3_FACTORY).getPool(
+            DAI,
+            LINK,
+            POOL_FEE
+        );
+        require(
+            pool != address(0) && pool.code.length != 0,
+            "DAI/LINK 500 pool missing"
+        );
+
+        IUniswapV3PoolSepolia poolContract = IUniswapV3PoolSepolia(pool);
+        (uint160 sqrtPriceX96,,,,,,) = poolContract.slot0();
+        require(sqrtPriceX96 != 0, "DAI/LINK 500 pool is not initialized");
+        require(
+            poolContract.liquidity() != 0,
+            "DAI/LINK 500 pool has no liquidity"
+        );
+
+        (uint256 amountOut,,,) = IUniswapV3QuoterV2Sepolia(
+            UNISWAP_V3_QUOTER_V2
+        ).quoteExactInput(abi.encodePacked(DAI, POOL_FEE, LINK), LOAN_AMOUNT);
+        require(
+            amountOut >= MIN_OUTPUT,
+            "Current DAI/LINK quote is below minimum"
         );
     }
 

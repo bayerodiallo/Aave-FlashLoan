@@ -132,7 +132,7 @@ forge test \
   --match-path 'test/*.t.sol'
 ```
 
-## Sepolia fork check and deployment gate
+## Sepolia integration checks and deployment preflight
 
 The real-router integration test is in a separate `integration` directory.
 Because this Foundry project uses the contract directory as its source root,
@@ -145,6 +145,13 @@ deployed Sepolia SwapRouter02 through its four-field `exactInput` tuple, checks
 that an excessive minimum output reverts, then checks LINK collateral supply,
 the DAI variable-debt increase, and Aave's resulting health factor. No key or
 transaction broadcast is used by this test.
+
+The same suite also checks the current Sepolia block. It confirms the Aave Pool
+and SwapRouter02 addresses still contain contracts, locates the initialized
+DAI/LINK Uniswap V3 pool at fee 500, requires nonzero pool liquidity, and uses
+QuoterV2 to simulate a 1 DAI swap. The quoted output must meet the configured
+minimum of 0.3 LINK. This check uses read-only RPC calls and does not require
+the test-wallet key or send a transaction.
 
 To run only the integration check, provide an archive-enabled Sepolia RPC URL.
 The Tenderly public gateway below was verified with the pinned historical
@@ -162,9 +169,12 @@ SEPOLIA_RPC_URL="https://sepolia.gateway.tenderly.co" \
 For future testnet deployments, use `contracts/scripts/deploy-sepolia.sh`
 instead of invoking `forge create` directly. It verifies the RPC is chain ID
 11155111, refuses any signer other than the documented test wallet, runs the
-historical Sepolia fork check, and only then broadcasts a deployment. It
-requires `SEPOLIA_RPC_URL` and the `SEPOLIA_TEST_WALLET_PRIVATE_KEY` Replit
-secret. The script is intentionally limited to Sepolia and the test wallet.
+historical regression test and current-block liquidity preflight, and only then
+broadcasts a deployment. The preflight itself does not sign or broadcast. The
+script requires `SEPOLIA_RPC_URL` and the `SEPOLIA_TEST_WALLET_PRIVATE_KEY`
+Replit secret; the test-wallet key is used only for the eventual deployment
+and its designated-address check. The script is intentionally limited to
+Sepolia and the test wallet.
 
 Use a testnet wallet and valueless test tokens only. Never put a seed phrase,
 private key, or wallet credential in this repository or in chat. The live

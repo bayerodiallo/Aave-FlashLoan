@@ -26,12 +26,12 @@ if [[ "$DEPLOYER" != "$EXPECTED_TEST_WALLET" ]]; then
   exit 1
 fi
 
-echo "Running the pinned real-router Sepolia fork check before deployment..."
+echo "Running the historical regression and current Sepolia liquidity preflight..."
 FOUNDRY_PROFILE=sepolia forge test \
   --use "$(command -v solc)" \
   --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
 
-echo "Fork check passed. Deploying to Sepolia with the designated test wallet..."
+echo "Preflight passed. Deploying to Sepolia with the designated test wallet..."
 forge create \
   --rpc-url "$SEPOLIA_RPC_URL" \
   --private-key "$SEPOLIA_TEST_WALLET_PRIVATE_KEY" \
