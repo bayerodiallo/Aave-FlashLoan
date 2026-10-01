@@ -29,6 +29,80 @@ official deployment registries for the selected testnet:
 The contract does not embed network-specific addresses. It supports ERC-20
 assets and Uniswap V3 encoded swap paths; native assets and fee-on-transfer
 tokens are not supported.
+The Sepolia deployment is SwapRouter02. Its `exactInput` parameter tuple has no
+router-side deadline field, so the contract enforces the request deadline both
+before starting the flash loan and again in its callback.
+
+## Sepolia verification snapshot
+
+Registry and RPC checks began on 2026-09-30 at block 11,814,878. The signed
+integration transaction succeeded on 2026-10-01 at 09:07:24 UTC, block
+11,820,821; the account state below was read at block 11,820,833. The official
+[Aave Sepolia address book](https://github.com/aave-dao/aave-address-book/blob/main/src/AaveV3Sepolia.sol)
+lists Pool `0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951`, DAI
+`0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357`, LINK
+`0xf8Fb3713D459D7C1018BD0A49D19b4C44290EBE5`, DAI variable debt token
+`0x22675C506A8FC26447aFFfa33640f6af5d4D4cF0`, and aLINK
+`0x3FfAf50D4F4E96eB78f2407c090b72e86eCaed24`. The official
+[Uniswap V3 deployments page](https://docs.uniswap.org/docs/protocols/v3/deployments/v3-ethereum-deployments)
+lists Sepolia SwapRouter02 at
+`0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E`. The Aave Pool and Uniswap
+SwapRouter02 both returned deployed bytecode on Sepolia.
+
+The DAI reserve was active and borrow-enabled, with a 2,000,000,000 DAI supply
+cap. A 10 DAI supply attempt reverted with Aave error `51`
+(`SUPPLY_CAP_EXCEEDED`); DAI was therefore used only as the debt asset. At block
+11,820,833, the aDAI contract held approximately 203,271.172505 DAI underlying,
+and the actual 1 DAI flash-loan/debt conversion succeeded. The LINK reserve was
+active, collateral-enabled (70% LTV, 75% liquidation threshold), and had no
+configured supply cap (`supplyCap = 0`). Supplying 10 LINK succeeded.
+
+The official Uniswap V3 factory returned DAI/LINK fee-500 pool
+`0x5a9cfa0ca810bdb9051e5deeb9a627c5166afc8c`. It had active liquidity
+`4,092,621,011,472,362,846,694` at the check. QuoterV2 returned
+`0.387952825702935099 LINK` for 1 DAI; the on-chain swap returned the same
+amount. This Sepolia quote and Aave's test-oracle prices are test data, not a
+fair-market price or an indication of mainnet execution quality.
+
+### Executed test scenario
+
+The final compatible deployment is
+`0x575674377884904535ab1437d425ED9fe6116EFB`; its deployment transaction is
+[0x64ceef5b…ac134af](https://sepolia.etherscan.io/tx/0x64ceef5b4ba1100cd647de02daa673d2558a9b0ba5111b3d59289414aac134af).
+The test account was `0xCc57e262D591d9d93cCaffF1fC65d01a753dD82d`. It received
+100 test DAI and 100 test LINK from Aave's Sepolia faucet, supplied 10 LINK,
+and delegated exactly 1 DAI of variable borrowing power to the final contract.
+The signed `increaseLeverage` call used DAI → LINK, fee 500, 1 DAI input, a
+0.3 LINK minimum output, and a 1.5 health-factor minimum:
+
+- DAI faucet: [0x9656a5c5…9a117c](https://sepolia.etherscan.io/tx/0x9656a5c593e3fc4d0596e11ab6a96e68f011a20a0597212acae3b1af929a117c).
+- LINK faucet: [0xd711b6e5…0a68b5](https://sepolia.etherscan.io/tx/0xd711b6e537f4eb9fafd9c2bd85415450c74cd7e28526912ed03d5dcf870a68b5).
+- 10 LINK approved to Aave: [0x5b7de2eb…17ca1](https://sepolia.etherscan.io/tx/0x5b7de2ebe678475fa3b5a0cd020bac8924e577fd2fac1371541ad44e8ed17ca1).
+- 10 LINK supplied to Aave: [0x6889272e…38c8e7](https://sepolia.etherscan.io/tx/0x6889272efc6d34ae45b2d8ed8cc21fbb3ce353ceaba30baa2c0dae7a4638c8e7).
+- 1 DAI variable borrowing delegation: [0x40db82ee…9c5db4](https://sepolia.etherscan.io/tx/0x40db82eef09d99377cc6c691192b68994ccfd88d2baffad759969cfa7c9c5db4).
+- Successful leverage transaction: [0xec6144cc…f5b43](https://sepolia.etherscan.io/tx/0xec6144cc827388b212ccadaf83d209ae45fbe84a8b913d2c47dfa9b1275f5b43).
+- Unused 10 DAI Pool approval reset after the capped-supply attempt:
+  [0x8af26c6f…d0f5f99](https://sepolia.etherscan.io/tx/0x8af26c6f478042f06cdd97567f81ec1b440044f9e9d2fdcf8a89e405fe0d5f99).
+
+The final contract event records 1 DAI variable debt, `0.387952825702935099`
+LINK supplied as additional collateral, and a health factor of
+`233.733176780000000000`. At block 11,820,833, Aave reported total collateral
+base `31,164,759,014`, total debt base `100,000,360`, and health factor
+`233.734851164535807671`; the variable DAI debt-token balance was
+`1.000003606749988629 DAI` after interest accrual. The final contract held no
+residual DAI or LINK, its variable-debt delegation was consumed, the retired
+deployment's delegation was revoked, and the unused DAI approval to the Pool was
+reset to zero.
+
+An earlier Sepolia deployment at `0x67d6Ff87C9011ad03823C6587c084e55eC6ea2Ed`
+([deployment tx](https://sepolia.etherscan.io/tx/0xaf7cb147f2448406131347e05fe1a9c5c784a12bfcc87ec83723aa66693cbc96))
+used the legacy Uniswap `exactInput` tuple and was not used for the successful
+scenario. Its DAI delegation was revoked
+([tx](https://sepolia.etherscan.io/tx/0x4cc26a893ca6c876389bf8992105e7f0837e01a9c0837adc290c12db48dc3fe8)).
+Sepolia SwapRouter02 omits a deadline field from `exactInput`; the contract now
+enforces its deadline before starting the flash loan and again in the callback.
+The constructor accepts only chain ID 11155111. **Mainnet use remains blocked
+until an independent audit is completed.**
 
 ## Call sequence
 
@@ -46,17 +120,17 @@ tokens are not supported.
 
 ## Local tests
 
-The mock-based Foundry tests cover the callback flow, variable-debt delegation,
-swap minimum, route endpoints, approval cleanup, and the post-transaction health
-factor guard. From the `contracts` directory, run:
+The seven mock-based Foundry tests cover the callback flow, variable-debt
+delegation, expired deadlines, swap minimum, route endpoints, approval cleanup,
+and the post-transaction health-factor guard. They pass with:
 
 ```sh
 forge test --use "$(command -v solc)" --offline
 ```
 
 Use a testnet wallet and valueless test tokens only. Never put a seed phrase,
-private key, or wallet credential in this repository or in chat. This code has
-not been audited, and the local mocks do not replace a testnet integration test.
+private key, or wallet credential in this repository or in chat. The live
+Sepolia scenario is an integration check, not an audit or a substitute for one.
 
 ## References
 

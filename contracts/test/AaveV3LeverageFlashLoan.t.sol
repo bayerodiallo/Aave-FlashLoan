@@ -7,6 +7,8 @@ interface Vm {
     function prank(address sender) external;
 
     function expectRevert() external;
+
+    function chainId(uint256 newChainId) external;
 }
 
 contract MockToken is IERC20Leverage {
@@ -177,7 +179,6 @@ contract MockUniswapV3Router is IUniswapV3SwapRouterLeverage {
     function exactInput(
         ExactInputParams calldata params
     ) external payable override returns (uint256 amountOut) {
-        require(params.deadline >= block.timestamp, "expired");
         require(
             inputToken.transferFrom(msg.sender, address(this), params.amountIn),
             "input transfer"
@@ -202,6 +203,7 @@ contract AaveV3LeverageFlashLoanTest {
     AaveV3LeverageFlashLoan private leverage;
 
     function setUp() public {
+        vm.chainId(11_155_111);
         debtAsset = new MockToken();
         collateralAsset = new MockToken();
         pool = new MockAavePool();
@@ -238,9 +240,25 @@ contract AaveV3LeverageFlashLoanTest {
         );
     }
 
+    function testConstructorRejectsNonSepoliaChain() public {
+        vm.chainId(1);
+
+        vm.expectRevert();
+        new AaveV3LeverageFlashLoan(address(pool), address(router));
+    }
+
     function testRevertsWithoutCreditDelegation() public {
         pool.approveDelegation(ACCOUNT, address(leverage), 0);
         AaveV3LeverageFlashLoan.LeverageRequest memory request = _request();
+
+        vm.expectRevert();
+        vm.prank(ACCOUNT);
+        leverage.increaseLeverage(request);
+    }
+
+    function testRevertsWhenDeadlineHasPassed() public {
+        AaveV3LeverageFlashLoan.LeverageRequest memory request = _request();
+        request.deadline = block.timestamp - 1;
 
         vm.expectRevert();
         vm.prank(ACCOUNT);

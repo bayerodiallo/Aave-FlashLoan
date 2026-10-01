@@ -1,1 +1,2 @@
 - [Solidity compiler setup](solidity-compiler-setup.md) — use the Nix `solc` system package to compile Solidity without adding a root pnpm dependency.
+- [Sepolia SwapRouter02 ABI](uniswap-v3-router02.md) — Router02 `exactInput` omits a deadline; match its official tuple and enforce expiry in the caller.

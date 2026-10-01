@@ -44,7 +44,6 @@ interface IUniswapV3SwapRouterLeverage {
     struct ExactInputParams {
         bytes path;
         address recipient;
-        uint256 deadline;
         uint256 amountIn;
         uint256 amountOutMinimum;
     }
@@ -58,6 +57,7 @@ interface IUniswapV3SwapRouterLeverage {
 /// position, then asks Aave to open the borrowed asset as variable-rate debt.
 /// @dev This contract is not audited and must not be used with real funds.
 contract AaveV3LeverageFlashLoan {
+    uint256 public constant SEPOLIA_CHAIN_ID = 11_155_111;
     uint256 public constant VARIABLE_RATE_MODE = 2;
     uint256 public constant MIN_TARGET_HEALTH_FACTOR = 1.5e18;
     uint256 public constant MAX_DEADLINE_WINDOW = 5 minutes;
@@ -96,6 +96,7 @@ contract AaveV3LeverageFlashLoan {
     error InvalidHealthFactor();
     error InvalidDeadline();
     error InvalidSwapPath();
+    error UnsupportedChain(uint256 actualChainId);
     error SameAssetNotSupported();
     error FlashLoanCallbackRejected();
     error UnexpectedFlashLoanData();
@@ -114,6 +115,9 @@ contract AaveV3LeverageFlashLoan {
     );
 
     constructor(address aavePoolAddress, address swapRouterAddress) {
+        if (block.chainid != SEPOLIA_CHAIN_ID) {
+            revert UnsupportedChain(block.chainid);
+        }
         if (
             aavePoolAddress == address(0) ||
             swapRouterAddress == address(0) ||
@@ -262,6 +266,8 @@ contract AaveV3LeverageFlashLoan {
     function _executeLeverageCallback(
         LeverageParams memory request
     ) private {
+        if (request.deadline < block.timestamp) revert InvalidDeadline();
+
         _validatePath(
             request.path,
             request.debtAsset,
@@ -282,7 +288,6 @@ contract AaveV3LeverageFlashLoan {
             IUniswapV3SwapRouterLeverage.ExactInputParams({
                 path: request.path,
                 recipient: address(this),
-                deadline: request.deadline,
                 amountIn: request.flashLoanAmount,
                 amountOutMinimum: request.minCollateralOut
             })
