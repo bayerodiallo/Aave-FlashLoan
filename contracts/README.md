@@ -118,15 +118,53 @@ until an independent audit is completed.**
    has sufficient Aave borrowing capacity, and the final health factor meets the
    requested threshold.
 
-## Local tests
+## Offline mock tests
 
-The seven mock-based Foundry tests cover the callback flow, variable-debt
-delegation, expired deadlines, swap minimum, route endpoints, approval cleanup,
-and the post-transaction health-factor guard. They pass with:
+The mock-based Foundry suite covers the callback flow, variable-debt delegation,
+deadlines before and during the callback, swap minimum, route endpoints,
+approval cleanup, and the post-transaction health-factor guard. Run it offline
+with:
 
 ```sh
-forge test --use "$(command -v solc)" --offline
+forge test \
+  --use "$(command -v solc)" \
+  --offline \
+  --match-path 'test/*.t.sol'
 ```
+
+## Sepolia fork check and deployment gate
+
+The real-router integration test is in a separate `integration` directory.
+Because this Foundry project uses the contract directory as its source root,
+always select the suite explicitly with `--match-path`; the offline command
+above cannot run or accidentally include the fork test. The integration test
+forks Sepolia at block
+11,820,820, immediately before the documented test-wallet transaction. It
+deploys the current contract code only inside the local fork, invokes the
+deployed Sepolia SwapRouter02 through its four-field `exactInput` tuple, checks
+that an excessive minimum output reverts, then checks LINK collateral supply,
+the DAI variable-debt increase, and Aave's resulting health factor. No key or
+transaction broadcast is used by this test.
+
+To run only the integration check, provide an archive-enabled Sepolia RPC URL.
+The Tenderly public gateway below was verified with the pinned historical
+state; some public endpoints return block data but do not serve historical
+contract storage.
+
+```sh
+cd contracts
+SEPOLIA_RPC_URL="https://sepolia.gateway.tenderly.co" \
+  FOUNDRY_PROFILE=sepolia forge test \
+  --use "$(command -v solc)" \
+  --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
+```
+
+For future testnet deployments, use `contracts/scripts/deploy-sepolia.sh`
+instead of invoking `forge create` directly. It verifies the RPC is chain ID
+11155111, refuses any signer other than the documented test wallet, runs the
+historical Sepolia fork check, and only then broadcasts a deployment. It
+requires `SEPOLIA_RPC_URL` and the `SEPOLIA_TEST_WALLET_PRIVATE_KEY` Replit
+secret. The script is intentionally limited to Sepolia and the test wallet.
 
 Use a testnet wallet and valueless test tokens only. Never put a seed phrase,
 private key, or wallet credential in this repository or in chat. The live

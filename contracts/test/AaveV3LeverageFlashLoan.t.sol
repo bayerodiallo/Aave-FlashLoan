@@ -9,6 +9,8 @@ interface Vm {
     function expectRevert() external;
 
     function chainId(uint256 newChainId) external;
+
+    function warp(uint256 newTimestamp) external;
 }
 
 contract MockToken is IERC20Leverage {
@@ -64,9 +66,14 @@ interface IFlashLoanReceiverMock {
 }
 
 contract MockAavePool is IAaveV3PoolLeverage {
+    Vm private constant vm = Vm(
+        address(uint160(uint256(keccak256("hevm cheat code"))))
+    );
+
     mapping(address => uint256) public collateral;
     mapping(address => uint256) public debt;
     mapping(address => mapping(address => uint256)) public delegation;
+    uint256 public callbackTimeAdvance;
 
     function setInitialCollateral(address account, uint256 amount) external {
         collateral[account] = amount;
@@ -78,6 +85,10 @@ contract MockAavePool is IAaveV3PoolLeverage {
         uint256 amount
     ) external {
         delegation[account][delegatee] = amount;
+    }
+
+    function setCallbackTimeAdvance(uint256 secondsToAdvance) external {
+        callbackTimeAdvance = secondsToAdvance;
     }
 
     function flashLoan(
@@ -97,6 +108,10 @@ contract MockAavePool is IAaveV3PoolLeverage {
             MockToken(assets[0]).transfer(receiverAddress, amounts[0]),
             "loan transfer"
         );
+
+        if (callbackTimeAdvance != 0) {
+            vm.warp(block.timestamp + callbackTimeAdvance);
+        }
 
         uint256[] memory premiums = new uint256[](1);
         require(
@@ -259,6 +274,15 @@ contract AaveV3LeverageFlashLoanTest {
     function testRevertsWhenDeadlineHasPassed() public {
         AaveV3LeverageFlashLoan.LeverageRequest memory request = _request();
         request.deadline = block.timestamp - 1;
+
+        vm.expectRevert();
+        vm.prank(ACCOUNT);
+        leverage.increaseLeverage(request);
+    }
+
+    function testRevertsWhenDeadlineExpiresBeforeFlashLoanCallback() public {
+        pool.setCallbackTimeAdvance(61);
+        AaveV3LeverageFlashLoan.LeverageRequest memory request = _request();
 
         vm.expectRevert();
         vm.prank(ACCOUNT);
