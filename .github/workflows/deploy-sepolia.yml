@@ -25,6 +25,10 @@ jobs:
         with:
           version: stable
 
+      - name: Test deployment safety guards
+        working-directory: contracts
+        run: bash ./scripts/test-deploy-sepolia.sh
+
       - name: Run preflight and deploy with the designated wallet
         working-directory: contracts
         env:
