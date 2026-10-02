@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import subprocess
@@ -5,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -12,10 +14,13 @@ from urllib.error import HTTPError
 
 from team_alert import (
     AlertConfigurationError,
+    assess_history_freshness,
     build_failure_payload,
+    build_stale_payload,
     build_test_payload,
     main,
     validate_configuration,
+    write_freshness_outputs,
 )
 
 
@@ -64,6 +69,204 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 self.assertIn("No Sepolia check was run.", payload[message_key])
                 self.assertIn(RUN_URL, json.dumps(payload))
                 self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+    def test_stale_payloads_include_age_threshold_and_run_link(self):
+        for provider, message_key in (
+            ("slack", "text"),
+            ("discord", "content"),
+            ("teams", "text"),
+        ):
+            with self.subTest(provider=provider):
+                payload = build_stale_payload(
+                    provider,
+                    "2026-10-01T00:00:00Z",
+                    "24.00",
+                    "12",
+                    RUN_URL,
+                )
+                message = payload[message_key]
+                self.assertIn("Sepolia liquidity monitoring is stale", message)
+                self.assertIn("24.00 hours ago", message)
+                self.assertIn("freshness limit 12 hours", message)
+                self.assertIn("scheduled workflow", message)
+                self.assertIn(RUN_URL, message)
+                self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+    def test_stale_alert_cli_writes_an_actionable_payload_without_webhook_details(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "payload.json"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                    "LAST_MEASUREMENT_AT": "2026-10-01T00:00:00Z",
+                    "MEASUREMENT_AGE_HOURS": "24.00",
+                    "SEPOLIA_LIQUIDITY_MAX_AGE_HOURS": "12",
+                    "WORKFLOW_RUN_URL": RUN_URL,
+                }
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "stale",
+                    "--output",
+                    str(output_path),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_json = output_path.read_text(encoding="utf-8")
+            payload = json.loads(payload_json)
+            self.assertIn("24.00 hours ago", payload["text"])
+            self.assertIn("Check the scheduled workflow", payload["text"])
+            self.assertIn(RUN_URL, payload["text"])
+            self.assertNotIn(WEBHOOK_URL, payload_json)
+            self.assertNotIn(WEBHOOK_URL, result.stdout + result.stderr)
+
+    def test_stale_history_becomes_fresh_when_a_new_measurement_is_recorded(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            fields = [
+                "recorded_at_utc",
+                "run_id",
+                "check_status",
+                "block_number",
+                "quote_status",
+                "quote_link_wei",
+                "active_liquidity_raw",
+            ]
+            with csv_path.open("w", encoding="utf-8", newline="") as history:
+                writer = csv.DictWriter(history, fieldnames=fields)
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "recorded_at_utc": "2026-10-01T00:00:00Z",
+                        "run_id": "before-outage",
+                        "check_status": "passed",
+                        "block_number": "8123456",
+                        "quote_status": "measured",
+                        "quote_link_wei": "400000000000000000",
+                        "active_liquidity_raw": "100",
+                    }
+                )
+
+            now = datetime(2026, 10, 2, 0, 0, tzinfo=timezone.utc)
+            stale = assess_history_freshness(csv_path, 12, now=now)
+            self.assertTrue(stale["stale"])
+            self.assertEqual(stale["measurement_age_hours"], "24.00")
+
+            with csv_path.open("a", encoding="utf-8", newline="") as history:
+                writer = csv.DictWriter(history, fieldnames=fields)
+                writer.writerow(
+                    {
+                        "recorded_at_utc": "2026-10-02T00:00:00Z",
+                        "run_id": "after-outage",
+                        "check_status": "passed",
+                        "block_number": "8124000",
+                        "quote_status": "measured",
+                        "quote_link_wei": "410000000000000000",
+                        "active_liquidity_raw": "110",
+                    }
+                )
+
+            recovered = assess_history_freshness(csv_path, 12, now=now)
+            self.assertFalse(recovered["stale"])
+            self.assertEqual(
+                recovered["latest_measurement_at"],
+                "2026-10-02T00:00:00Z",
+            )
+            output_path = Path(temp_dir) / "github-output.txt"
+            write_freshness_outputs(output_path, recovered)
+            self.assertIn("measurements_stale=false\n", output_path.read_text())
+
+    def test_recent_failure_without_measurements_does_not_refresh_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n"
+                "2026-10-01T00:00:00Z,8123456,measured,400000000000000000,100\n"
+                "2026-10-02T00:00:00Z,,unavailable,,\n",
+                encoding="utf-8",
+            )
+            freshness = assess_history_freshness(
+                csv_path,
+                12,
+                now=datetime(2026, 10, 2, 0, 0, tzinfo=timezone.utc),
+            )
+
+        self.assertTrue(freshness["stale"])
+        self.assertEqual(
+            freshness["latest_measurement_at"],
+            "2026-10-01T00:00:00Z",
+        )
+
+    def test_empty_history_and_exact_freshness_limit_do_not_alert(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n",
+                encoding="utf-8",
+            )
+            now = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
+            empty_history = assess_history_freshness(csv_path, 12, now=now)
+            self.assertFalse(empty_history["stale"])
+            self.assertEqual(empty_history["latest_measurement_at"], "")
+
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n"
+                "2026-10-02T00:00:00Z,8123456,measured,400000000000000000,100\n",
+                encoding="utf-8",
+            )
+            at_limit = assess_history_freshness(csv_path, 12, now=now)
+            self.assertFalse(at_limit["stale"])
+            after_limit = assess_history_freshness(
+                csv_path,
+                12,
+                now=datetime(2026, 10, 2, 12, 0, 1, tzinfo=timezone.utc),
+            )
+            self.assertTrue(after_limit["stale"])
+
+    def test_freshness_cli_emits_the_stale_status_for_the_workflow(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n"
+                "2000-01-01T00:00:00Z,1,measured,400000000000000000,100\n",
+                encoding="utf-8",
+            )
+            output_path = Path(temp_dir) / "github-output.txt"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "freshness",
+                    "--csv",
+                    str(csv_path),
+                    "--max-age-hours",
+                    "12",
+                    "--github-output",
+                    str(output_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = output_path.read_text(encoding="utf-8")
+            self.assertIn("measurements_stale=true\n", outputs)
+            self.assertIn(
+                "latest_measurement_at=2000-01-01T00:00:00Z\n",
+                outputs,
+            )
 
     def test_teams_escapes_untrusted_failure_details(self):
         payload = build_failure_payload(

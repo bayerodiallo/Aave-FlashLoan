@@ -2,12 +2,16 @@
 """Build validated Slack, Discord, and Teams webhook payloads."""
 
 import argparse
+import csv
 import http.client
 import html
 import json
+import math
 import os
 import socket
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse
@@ -22,6 +26,12 @@ WEBHOOK_ERROR = (
 )
 DELIVERY_ERROR = (
     "Failed to deliver the alert; webhook details were withheld."
+)
+MEASUREMENT_FIELDS = (
+    "block_number",
+    "quote_link_per_dai",
+    "quote_link_wei",
+    "active_liquidity_raw",
 )
 
 
@@ -111,6 +121,114 @@ def build_test_payload(provider, run_url):
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
+def assess_history_freshness(csv_path, max_age_hours, now=None):
+    """Return the age of the latest row containing an actual observation."""
+    if not math.isfinite(max_age_hours) or max_age_hours <= 0:
+        raise ValueError("The measurement freshness threshold must be positive.")
+
+    latest_measurement = None
+    with Path(csv_path).open(encoding="utf-8", newline="") as history:
+        reader = csv.DictReader(history)
+        if not reader.fieldnames or "recorded_at_utc" not in reader.fieldnames:
+            raise ValueError("The monitoring CSV is missing recorded_at_utc.")
+
+        for row in reader:
+            has_measurement = (
+                (row.get("quote_status") or "").strip().lower() == "measured"
+                or any(
+                    (row.get(field) or "").strip()
+                    for field in MEASUREMENT_FIELDS
+                )
+            )
+            if not has_measurement:
+                continue
+            recorded_at = row.get("recorded_at_utc")
+            if not isinstance(recorded_at, str) or not recorded_at.strip():
+                raise ValueError(
+                    "The monitoring CSV contains an invalid measurement timestamp."
+                )
+            try:
+                measurement_time = datetime.fromisoformat(
+                    recorded_at.strip().replace("Z", "+00:00")
+                )
+            except ValueError as error:
+                raise ValueError(
+                    "The monitoring CSV contains an invalid measurement timestamp."
+                ) from error
+            if measurement_time.tzinfo is None:
+                raise ValueError(
+                    "The monitoring CSV contains a measurement timestamp without a timezone."
+                )
+            measurement_time = measurement_time.astimezone(timezone.utc)
+            if latest_measurement is None or measurement_time > latest_measurement:
+                latest_measurement = measurement_time
+
+    if latest_measurement is None:
+        return {
+            "stale": False,
+            "latest_measurement_at": "",
+            "measurement_age_hours": "",
+        }
+
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError("The current time must include a timezone.")
+    age_seconds = max(
+        0.0,
+        (current_time.astimezone(timezone.utc) - latest_measurement).total_seconds(),
+    )
+    age_hours = age_seconds / 3600
+    return {
+        "stale": age_hours > max_age_hours,
+        "latest_measurement_at": latest_measurement.isoformat().replace(
+            "+00:00", "Z"
+        ),
+        "measurement_age_hours": f"{age_hours:.2f}",
+    }
+
+
+def write_freshness_outputs(output_path, freshness):
+    """Write sanitized freshness details to a GitHub Actions output file."""
+    with open(output_path, "a", encoding="utf-8") as output_file:
+        output_file.write(f"measurements_stale={str(freshness['stale']).lower()}\n")
+        output_file.write(
+            f"latest_measurement_at={freshness['latest_measurement_at']}\n"
+        )
+        output_file.write(
+            f"measurement_age_hours={freshness['measurement_age_hours']}\n"
+        )
+
+
+def build_stale_payload(
+    provider, last_measurement_at, age_hours, max_age_hours, run_url
+):
+    text = (
+        "Sepolia liquidity monitoring is stale: the last measurement was "
+        f"{last_measurement_at} ({age_hours} hours ago; freshness limit "
+        f"{max_age_hours} hours). Check the scheduled workflow and Sepolia RPC "
+        f"configuration. Run: {run_url}"
+    )
+    if provider == "slack":
+        return {"text": text}
+    if provider == "discord":
+        return {"content": text}
+    if provider == "teams":
+        teams_text = (
+            "Sepolia liquidity monitoring is stale. "
+            f"Last measured at {html.escape(last_measurement_at)} "
+            f"({html.escape(age_hours)} hours ago; freshness limit "
+            f"{html.escape(max_age_hours)} hours). Check the scheduled workflow "
+            "and Sepolia RPC configuration. "
+            f"[Open the run]({html.escape(run_url)})."
+        )
+        return _teams_card(
+            "Sepolia liquidity monitoring is stale",
+            teams_text,
+            "EAAA08",
+        )
+    raise AlertConfigurationError(PROVIDER_ERROR)
+
+
 def deliver_webhook(webhook_url, payload_path):
     """Send a prepared alert, reporting failures without exposing endpoint details."""
     try:
@@ -141,14 +259,42 @@ def deliver_webhook(webhook_url, payload_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--kind", choices=("failure", "test"))
+    mode.add_argument("--kind", choices=("failure", "test", "stale", "freshness"))
     mode.add_argument("--send", action="store_true")
     parser.add_argument("--output")
     parser.add_argument("--input")
+    parser.add_argument("--csv", type=Path)
+    parser.add_argument("--max-age-hours", type=float)
+    parser.add_argument("--github-output")
     args = parser.parse_args()
 
+    if args.kind == "freshness":
+        if (
+            args.output
+            or args.input
+            or not args.csv
+            or args.max_age_hours is None
+            or not args.github_output
+        ):
+            parser.error(
+                "--kind freshness requires --csv, --max-age-hours, and --github-output"
+            )
+        try:
+            freshness = assess_history_freshness(args.csv, args.max_age_hours)
+            write_freshness_outputs(args.github_output, freshness)
+        except (OSError, ValueError, csv.Error) as error:
+            print(f"Could not assess Sepolia measurement freshness: {error}", file=sys.stderr)
+            return 2
+        return 0
+
     if args.send:
-        if not args.input or args.output:
+        if (
+            not args.input
+            or args.output
+            or args.csv
+            or args.max_age_hours is not None
+            or args.github_output
+        ):
             parser.error("--send requires --input and cannot be combined with --output")
         try:
             validate_configuration(
@@ -163,7 +309,13 @@ def main():
             args.input,
         ) else 1
 
-    if not args.output or args.input:
+    if (
+        not args.output
+        or args.input
+        or args.csv
+        or args.github_output
+        or args.max_age_hours is not None
+    ):
         parser.error("--kind requires --output and cannot be combined with --input")
 
     try:
@@ -179,13 +331,29 @@ def main():
                 os.environ["WORKFLOW_SHA"],
                 os.environ["WORKFLOW_RUN_URL"],
             )
-        else:
+        elif args.kind == "test":
             payload = build_test_payload(
                 provider,
                 os.environ["WORKFLOW_RUN_URL"],
             )
+        else:
+            age_hours = os.environ["MEASUREMENT_AGE_HOURS"]
+            max_age_hours = os.environ["SEPOLIA_LIQUIDITY_MAX_AGE_HOURS"]
+            payload = build_stale_payload(
+                provider,
+                os.environ["LAST_MEASUREMENT_AT"],
+                age_hours,
+                max_age_hours,
+                os.environ["WORKFLOW_RUN_URL"],
+            )
         with open(args.output, "w", encoding="utf-8") as payload_file:
             json.dump(payload, payload_file)
+    except KeyError:
+        print(
+            "Missing workflow metadata required to build the alert.",
+            file=sys.stderr,
+        )
+        return 2
     except AlertConfigurationError as error:
         print(str(error), file=sys.stderr)
         return 2

@@ -2,3 +2,4 @@
 - [Sepolia SwapRouter02 ABI](uniswap-v3-router02.md) — Router02 `exactInput` omits a deadline; match its official tuple and enforce expiry in the caller.
 - [Sepolia historical forks](sepolia-fork-rpc.md) — pinned fork tests need an archive RPC that serves historical contract storage, not only block headers and code.
 - [Foundry fork telemetry](foundry-fork-telemetry.md) — emit `log_named_uint` events for metrics instead of calling the console address through a custom interface.
+- [Sepolia measurement freshness](sepolia-measurement-freshness.md) — failed CSV rows without observed pool data do not refresh the history's freshness.

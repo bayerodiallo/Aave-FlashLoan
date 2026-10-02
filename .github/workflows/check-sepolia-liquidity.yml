@@ -1,5 +1,8 @@
 name: Monitor Sepolia DAI-LINK liquidity
 
+env:
+  SEPOLIA_LIQUIDITY_MAX_AGE_HOURS: "12"
+
 on:
   schedule:
     - cron: "0 */6 * * *"
@@ -20,6 +23,10 @@ concurrency:
 
 jobs:
   check:
+    outputs:
+      measurements_stale: ${{ steps.monitor.outputs.measurements_stale }}
+      latest_measurement_at: ${{ steps.monitor.outputs.latest_measurement_at }}
+      measurement_age_hours: ${{ steps.monitor.outputs.measurement_age_hours }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.test_alert != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -34,6 +41,7 @@ jobs:
           version: stable
 
       - name: Check live Sepolia pool and simulated swap output
+        id: monitor
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
           GH_TOKEN: ${{ github.token }}
@@ -79,6 +87,12 @@ jobs:
             echo "Sepolia history release has assets but no current-state snapshot." >&2
             exit 1
           fi
+
+          python3 contracts/scripts/team_alert.py \
+            --kind freshness \
+            --csv monitoring/sepolia-liquidity.csv \
+            --max-age-hours "$SEPOLIA_LIQUIDITY_MAX_AGE_HOURS" \
+            --github-output "$GITHUB_OUTPUT"
 
           pending_csv="$RUNNER_TEMP/sepolia-liquidity-pending.csv"
           archive_dir="$RUNNER_TEMP/sepolia-liquidity-archives"
@@ -140,6 +154,32 @@ jobs:
           prune_old_state_snapshots
 
           exit "$test_status"
+
+  notify-stale:
+    needs: check
+    if: ${{ always() && needs.check.outputs.measurements_stale == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Check out alert payload builder
+        uses: actions/checkout@v4
+
+      - name: Prepare the stale-history alert
+        env:
+          TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          LAST_MEASUREMENT_AT: ${{ needs.check.outputs.latest_measurement_at }}
+          MEASUREMENT_AGE_HOURS: ${{ needs.check.outputs.measurement_age_hours }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: python3 contracts/scripts/team_alert.py --kind stale --output "$RUNNER_TEMP/sepolia-stale-alert.json"
+
+      - name: Send stale-history notification to the team channel
+        env:
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+        run: python3 contracts/scripts/team_alert.py --send --input "$RUNNER_TEMP/sepolia-stale-alert.json"
 
   notify-failure:
     needs: check

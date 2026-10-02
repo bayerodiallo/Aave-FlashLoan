@@ -42,7 +42,15 @@ def concurrency_group(workflow):
     return group
 
 
-def evaluate_condition(condition, *, event_name, ref, test_alert, check_result):
+def evaluate_condition(
+    condition,
+    *,
+    event_name,
+    ref,
+    test_alert,
+    check_result,
+    measurements_stale="false",
+):
     """Evaluate the small GitHub Actions expression subset used by this workflow."""
     expression = condition.replace("&&", " and ").replace("||", " or ")
     expression = re.sub(r"\btrue\b", "True", expression)
@@ -51,7 +59,12 @@ def evaluate_condition(condition, *, event_name, ref, test_alert, check_result):
     context = {
         "github": {"event_name": event_name, "ref": ref},
         "inputs": {"test_alert": test_alert},
-        "needs": {"check": {"result": check_result}},
+        "needs": {
+            "check": {
+                "result": check_result,
+                "outputs": {"measurements_stale": measurements_stale.title()},
+            }
+        },
     }
 
     def evaluate(node):
@@ -148,23 +161,33 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         cls.concurrency_group = concurrency_group(cls.workflow)
         cls.check_job = extract_job(cls.workflow, "check")
         cls.failure_job = extract_job(cls.workflow, "notify-failure")
+        cls.stale_job = extract_job(cls.workflow, "notify-stale")
         cls.test_job = extract_job(cls.workflow, "notify-test")
         cls.check_condition = job_condition(cls.check_job)
         cls.failure_condition = job_condition(cls.failure_job)
+        cls.stale_condition = job_condition(cls.stale_job)
         cls.test_condition = job_condition(cls.test_job)
 
     def evaluate_jobs(
-        self, event_name, *, test_alert=False, check_result="success", ref="refs/heads/main"
+        self,
+        event_name,
+        *,
+        test_alert=False,
+        check_result="success",
+        ref="refs/heads/main",
+        measurements_stale="false",
     ):
         context = {
             "event_name": event_name,
             "ref": ref,
             "test_alert": test_alert,
             "check_result": check_result,
+            "measurements_stale": measurements_stale,
         }
         return {
             "check": evaluate_condition(self.check_condition, **context),
             "failure": evaluate_condition(self.failure_condition, **context),
+            "stale": evaluate_condition(self.stale_condition, **context),
             "test": evaluate_condition(self.test_condition, **context),
         }
 
@@ -180,6 +203,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                 )
                 self.assertTrue(jobs["check"])
                 self.assertFalse(jobs["failure"])
+                self.assertFalse(jobs["stale"])
                 self.assertFalse(jobs["test"])
 
     def test_manual_test_alert_sends_only_the_labeled_test_message(self):
@@ -188,6 +212,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         )
         self.assertFalse(jobs["check"])
         self.assertFalse(jobs["failure"])
+        self.assertFalse(jobs["stale"])
         self.assertTrue(jobs["test"])
 
         for forbidden in (
@@ -217,12 +242,46 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                 )
                 self.assertTrue(jobs["check"])
                 self.assertTrue(jobs["failure"])
+                self.assertFalse(jobs["stale"])
                 self.assertFalse(jobs["test"])
 
         self.assertIn("needs: check", self.failure_job)
         self.assertIn("--kind failure", self.failure_job)
         self.assertIn("Send failure notification to the team channel", self.failure_job)
         self.assertIn("--send --input", self.failure_job)
+
+    def test_stale_history_alert_runs_even_when_the_current_check_fails(self):
+        for result in ("success", "failure"):
+            with self.subTest(check_result=result):
+                jobs = self.evaluate_jobs(
+                    "schedule",
+                    check_result=result,
+                    measurements_stale="true",
+                )
+                self.assertTrue(jobs["stale"])
+
+        self.assertIn("needs: check", self.stale_job)
+        self.assertIn(
+            "needs.check.outputs.measurements_stale == 'true'",
+            self.stale_job,
+        )
+        self.assertIn("--kind stale", self.stale_job)
+        self.assertIn("Send stale-history notification", self.stale_job)
+        self.assertIn("--send --input", self.stale_job)
+
+    def test_freshness_uses_restored_history_before_recording_a_new_run(self):
+        run_script = self.check_job[self.check_job.index("        run: |") :]
+        restore_position = run_script.index("gh release download")
+        freshness_position = run_script.index("--kind freshness")
+        recorder_position = run_script.index("python3 scripts/record-sepolia-liquidity.py")
+
+        self.assertLess(restore_position, freshness_position)
+        self.assertLess(freshness_position, recorder_position)
+        self.assertIn('SEPOLIA_LIQUIDITY_MAX_AGE_HOURS: "12"', self.workflow)
+        self.assertIn(
+            "measurements_stale: ${{ steps.monitor.outputs.measurements_stale }}",
+            self.check_job,
+        )
 
     def test_failed_check_is_recorded_before_the_workflow_returns_failure(self):
         run_start = self.check_job.index("        run: |")
