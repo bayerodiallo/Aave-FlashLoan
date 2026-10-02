@@ -34,6 +34,10 @@ case "${1-}" in
     printf '%s\n' "$TEST_SIGNER"
     ;;
   receipt)
+    if [[ "$TEST_RECEIPT_RESULT" == "malformed" ]]; then
+      printf '{ this is not valid JSON\n'
+      exit 0
+    fi
     if [[ "$TEST_RECEIPT_RESULT" != "success" ]]; then
       echo "transaction receipt not found" >&2
       exit 1
@@ -484,6 +488,22 @@ if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   exit 1
 fi
 echo "PASS: a missing deployment receipt fails verification"
+
+run_deploy_case malformed-receipt 11155111 "$EXPECTED_SIGNER" 0 malformed
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'transaction receipt was not a valid JSON object' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a malformed deployment receipt was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a malformed receipt"
+if ! grep -q '^cast receipt ' "$LAST_CASE_DIR/calls.log" ||
+  grep -q '^cast code ' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked after receiving a malformed receipt" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+echo "PASS: a malformed deployment receipt fails before runtime code verification"
 
 run_deploy_case failed-receipt 11155111 "$EXPECTED_SIGNER" 0 success 0x0
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||

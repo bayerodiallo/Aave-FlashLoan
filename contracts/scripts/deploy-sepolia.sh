@@ -89,6 +89,11 @@ if ! RECEIPT="$(
   exit 1
 fi
 
+if ! jq -e 'type == "object"' <<< "$RECEIPT" > /dev/null 2>&1; then
+  echo "Deployment failed verification: transaction receipt was not a valid JSON object." >&2
+  exit 1
+fi
+
 RECEIPT_STATUS="$(jq -r 'if .status == null then "" else (.status | tostring | ascii_downcase) end' <<< "$RECEIPT")"
 RECEIPT_ADDRESS="$(jq -r '.contractAddress // empty' <<< "$RECEIPT")"
 if [[ "$RECEIPT_STATUS" != "0x1" && "$RECEIPT_STATUS" != "1" ]]; then
