@@ -31,6 +31,10 @@ case "${1-}" in
       echo "Unexpected cast wallet command: $*" >&2
       exit 2
     fi
+    if [[ "$TEST_WALLET_ADDRESS_STATUS" -ne 0 ]]; then
+      echo "simulated wallet-address lookup failure" >&2
+      exit "$TEST_WALLET_ADDRESS_STATUS"
+    fi
     printf '%s\n' "$TEST_SIGNER"
     ;;
   receipt)
@@ -153,6 +157,7 @@ run_deploy_case() {
   local omit_transaction_hash="${13:-0}"
   local chain_id_status="${14:-0}"
   local receipt_status_mode="${15:-valid}"
+  local wallet_address_status="${16:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -186,6 +191,7 @@ run_deploy_case() {
     TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
     TEST_OMIT_DEPLOYED_ADDRESS="$omit_deployed_address" \
     TEST_OMIT_TRANSACTION_HASH="$omit_transaction_hash" \
+    TEST_WALLET_ADDRESS_STATUS="$wallet_address_status" \
     PATH="$STUB_BIN:$PATH" \
     "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
     LAST_EXIT_STATUS=0
@@ -428,6 +434,32 @@ if grep -Fq 'forge test' "$LAST_CASE_DIR/calls.log"; then
 fi
 assert_no_create "wrong-signer check"
 echo "PASS: wrong-signer check stops before preflight and forge create"
+
+SIMULATED_WALLET_LOOKUP_FAILURE_STATUS=43
+run_deploy_case failed-wallet-lookup 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 valid \
+  "$SIMULATED_WALLET_LOOKUP_FAILURE_STATUS"
+if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_WALLET_LOOKUP_FAILURE_STATUS" ]] ||
+  ! grep -Fq 'simulated wallet-address lookup failure' "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq "Refusing deployment: could not check the designated Sepolia test wallet (lookup exited with status $SIMULATED_WALLET_LOOKUP_FAILURE_STATUS)." "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed wallet-address lookup did not refuse deployment with its status" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if ! grep -Fq 'cast wallet address' "$LAST_CASE_DIR/calls.log" ||
+  grep -Fq 'forge test' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: wallet lookup failure did not stop before preflight" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+assert_no_create "failed wallet-address lookup"
+if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: deployment success was reported after the wallet lookup failed" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a failed wallet-address lookup"
+echo "PASS: a failed wallet-address lookup stops before preflight and forge create"
 
 run_deploy_case failed-preflight 11155111 "$EXPECTED_SIGNER" 23
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]]; then

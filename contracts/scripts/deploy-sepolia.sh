@@ -17,10 +17,16 @@ if [[ "$CHAIN_ID" != "11155111" ]]; then
   exit 1
 fi
 
-DEPLOYER="$(
+if DEPLOYER="$(
   cast wallet address --private-key "$SEPOLIA_TEST_WALLET_PRIVATE_KEY" |
     tr '[:upper:]' '[:lower:]'
-)"
+)"; then
+  :
+else
+  WALLET_LOOKUP_STATUS=$?
+  echo "Refusing deployment: could not check the designated Sepolia test wallet (lookup exited with status $WALLET_LOOKUP_STATUS)." >&2
+  exit "$WALLET_LOOKUP_STATUS"
+fi
 if [[ "$DEPLOYER" != "$EXPECTED_TEST_WALLET" ]]; then
   echo "Refusing deployment: signer is not the designated Sepolia test wallet." >&2
   exit 1
