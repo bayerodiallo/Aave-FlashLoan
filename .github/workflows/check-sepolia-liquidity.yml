@@ -36,6 +36,7 @@ jobs:
       - name: Check live Sepolia pool and simulated swap output
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
           (
@@ -53,20 +54,90 @@ jobs:
             check_status=failed
           fi
 
+          set -euo pipefail
+          history_tag=sepolia-liquidity-history
+          history_dir="$RUNNER_TEMP/sepolia-liquidity-state"
+          asset_list="$RUNNER_TEMP/sepolia-liquidity-assets.txt"
+          mkdir -p "$history_dir"
+
+          if ! gh release view "$history_tag" --json assets --jq '.assets[].name' > "$asset_list"; then
+            gh release create "$history_tag" \
+              --title "Sepolia liquidity history" \
+              --notes "Rolling monitoring CSV snapshots and compressed monthly Sepolia liquidity archives."
+            : > "$asset_list"
+          fi
+
+          state_assets="$(grep -E '^sepolia-liquidity-state-[0-9]+-[0-9]+-[01]\.csv$' "$asset_list" \
+            | sort -t- -k4,4n -k5,5n -k6,6n || true)"
+          latest_state="$(printf '%s\n' "$state_assets" | tail -n 1)"
+          if [ -n "$latest_state" ]; then
+            gh release download "$history_tag" \
+              --pattern "$latest_state" \
+              --dir "$history_dir"
+            cp "$history_dir/$latest_state" monitoring/sepolia-liquidity.csv
+          elif [ -s "$asset_list" ]; then
+            echo "Sepolia history release has assets but no current-state snapshot." >&2
+            exit 1
+          fi
+
+          pending_csv="$RUNNER_TEMP/sepolia-liquidity-pending.csv"
+          archive_dir="$RUNNER_TEMP/sepolia-liquidity-archives"
           python3 scripts/record-sepolia-liquidity.py \
             --log "$RUNNER_TEMP/sepolia-liquidity-check.log" \
             --output monitoring/sepolia-liquidity.csv \
+            --pending-output "$pending_csv" \
+            --archive-dir "$archive_dir" \
             --run-id "$GITHUB_RUN_ID" \
             --commit-sha "$GITHUB_SHA" \
             --check-status "$check_status"
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add monitoring/sepolia-liquidity.csv
-          if ! git diff --cached --quiet; then
-            git commit -m "Record Sepolia DAI/LINK liquidity snapshot"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
+          upload_state_snapshot() {
+            local stage="$1"
+            local snapshot_name="sepolia-liquidity-state-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${stage}.csv"
+            if [ "$stage" = "1" ]; then
+              cp monitoring/sepolia-liquidity.csv "$RUNNER_TEMP/$snapshot_name"
+            else
+              cp "$pending_csv" "$RUNNER_TEMP/$snapshot_name"
+            fi
+            gh release upload "$history_tag" "$RUNNER_TEMP/$snapshot_name"
+          }
+
+          prune_old_state_snapshots() {
+            local snapshots
+            local snapshot_count
+            snapshots="$(gh release view "$history_tag" --json assets --jq '.assets[].name' \
+              | grep -E '^sepolia-liquidity-state-[0-9]+-[0-9]+-[01]\.csv$' \
+              | sort -t- -k4,4n -k5,5n -k6,6n || true)"
+            snapshot_count="$(printf '%s\n' "$snapshots" | sed '/^$/d' | wc -l)"
+            if [ "$snapshot_count" -gt 2 ]; then
+              printf '%s\n' "$snapshots" | sed '$d' | sed '$d' | while IFS= read -r old_snapshot; do
+                gh release delete-asset "$history_tag" "$old_snapshot" --yes
+              done
+            fi
+          }
+
+          delete_pending_snapshots() {
+            local pending_snapshots
+            pending_snapshots="$(gh release view "$history_tag" --json assets --jq '.assets[].name' \
+              | grep -E '^sepolia-liquidity-state-[0-9]+-[0-9]+-0\.csv$' || true)"
+            if [ -n "$pending_snapshots" ]; then
+              printf '%s\n' "$pending_snapshots" | while IFS= read -r pending_snapshot; do
+                gh release delete-asset "$history_tag" "$pending_snapshot" --yes
+              done
+            fi
+          }
+
+          upload_state_snapshot 0
+          prune_old_state_snapshots
+
+          for archive in "$archive_dir"/*.csv.gz; do
+            [ -e "$archive" ] || continue
+            gh release upload "$history_tag" "$archive" --clobber
+          done
+
+          upload_state_snapshot 1
+          delete_pending_snapshots
+          prune_old_state_snapshots
 
           exit "$test_status"
 

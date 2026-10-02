@@ -234,6 +234,27 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         final_exit_position = run_script.index('exit "$test_status"')
         self.assertLess(recorder_position, final_exit_position)
 
+    def test_monitoring_history_uses_releases_instead_of_per_run_git_commits(self):
+        run_start = self.check_job.index("        run: |")
+        run_script = self.check_job[run_start:]
+
+        self.assertIn("contents: write", self.workflow)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", self.check_job)
+        self.assertIn("--pending-output", run_script)
+        self.assertIn("--archive-dir", run_script)
+        self.assertIn("gh release upload", run_script)
+        self.assertIn("gh release delete-asset", run_script)
+        self.assertNotIn("git commit", run_script)
+        self.assertNotIn("git push", run_script)
+
+        pending_upload = run_script.index("upload_state_snapshot 0")
+        archive_upload = run_script.index('for archive in "$archive_dir"/*.csv.gz')
+        trimmed_upload = run_script.index("upload_state_snapshot 1")
+        result_position = run_script.index('exit "$test_status"')
+        self.assertLess(pending_upload, archive_upload)
+        self.assertLess(archive_upload, trimmed_upload)
+        self.assertLess(trimmed_upload, result_position)
+
     def test_manual_test_alert_is_limited_to_main(self):
         jobs = self.evaluate_jobs(
             "workflow_dispatch",

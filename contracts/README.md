@@ -178,15 +178,34 @@ script. A missing or uninitialized pool, zero active liquidity, or a quote below
 0.3 LINK fails the workflow; GitHub Actions reports the failed run. Each run
 appends its UTC timestamp, check status, block number, LINK received per DAI,
 raw quote, and Uniswap V3 active-liquidity value to
-`monitoring/sepolia-liquidity.csv` at the repository root. The workflow commits
-that history to the branch it monitors, including when the quote is below the
-minimum. Compare the `quote_link_per_dai` and `active_liquidity_raw` columns
-across rows to track changes over time. The monitor only needs GitHub Actions'
-repository-content write permission to save this CSV; it does not sign or
-broadcast blockchain transactions. If a run reads the block and pool liquidity
-but cannot obtain a quote, it still records the liquidity and marks the quote
-as `unavailable`. If the check fails before reading pool data, its run status is
-still recorded and the unavailable measurements remain blank.
+`monitoring/sepolia-liquidity.csv` while the job runs. This working CSV keeps
+the current month and the previous three calendar months; older complete months
+are gzip-compressed as separate CSV archives. The workflow stores the rolling
+history and monthly archives in the **Sepolia liquidity history** GitHub
+release, rather than committing a new row every six hours. The release keeps
+two recent rolling snapshots so an interrupted archive upload can be retried
+without losing the previous state. Compare the `quote_link_per_dai` and
+`active_liquidity_raw` columns across rows to track changes over time. The
+monitor only needs GitHub Actions' repository-content write permission to save
+this history; it does not sign or broadcast blockchain transactions. If a run
+reads the block and pool liquidity but cannot obtain a quote, it still records
+the liquidity and marks the quote as `unavailable`. If the check fails before
+reading pool data, its run status is still recorded and the unavailable
+measurements remain blank.
+
+To consult older measurements, open the repository's **Releases** page and
+download the `sepolia-liquidity-archive-YYYY-MM.csv.gz` asset for the month you
+need (replace `YYYY-MM` with the month). With the GitHub CLI:
+
+```sh
+gh release download sepolia-liquidity-history \
+  --pattern 'sepolia-liquidity-archive-YYYY-MM.csv.gz'
+gzip -dc sepolia-liquidity-archive-YYYY-MM.csv.gz \
+  > sepolia-liquidity-YYYY-MM.csv
+```
+
+The rolling snapshots are also available in that release as
+`sepolia-liquidity-state-<run>-<attempt>-1.csv` assets.
 
 To receive failed-check alerts, configure the repository variable
 `TEAM_ALERT_PROVIDER` as `slack`, `teams`, or `discord`, and the repository
