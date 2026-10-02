@@ -42,6 +42,14 @@ case "${1-}" in
       echo "transaction receipt not found" >&2
       exit 1
     fi
+    if [[ "$TEST_RECEIPT_STATUS_MODE" == "missing" ]]; then
+      printf '{"contractAddress":"%s"}\n' "$TEST_RECEIPT_ADDRESS"
+      exit 0
+    fi
+    if [[ "$TEST_RECEIPT_STATUS_MODE" == "malformed" ]]; then
+      printf '{"status":"pending","contractAddress":"%s"}\n' "$TEST_RECEIPT_ADDRESS"
+      exit 0
+    fi
     printf '{"status":"%s","contractAddress":"%s"}\n' \
       "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
     ;;
@@ -144,6 +152,7 @@ run_deploy_case() {
   local omit_deployed_address="${12:-0}"
   local omit_transaction_hash="${13:-0}"
   local chain_id_status="${14:-0}"
+  local receipt_status_mode="${15:-valid}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -168,6 +177,7 @@ run_deploy_case() {
     TEST_FORGE_TEST_STATUS="$forge_test_status" \
     TEST_RECEIPT_RESULT="$receipt_result" \
     TEST_RECEIPT_STATUS="$receipt_status" \
+    TEST_RECEIPT_STATUS_MODE="$receipt_status_mode" \
     TEST_RECEIPT_ADDRESS="$receipt_address" \
     TEST_DEPLOYED_ADDRESS="$EXPECTED_DEPLOYED_ADDRESS" \
     TEST_TRANSACTION_HASH="$EXPECTED_TRANSACTION_HASH" \
@@ -242,6 +252,31 @@ assert_incomplete_forge_output_rejected() {
   fi
 
   assert_no_summary "Forge output missing $omitted_field"
+}
+
+assert_receipt_status_rejected() {
+  local expected_status="$1"
+
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq "transaction receipt status was '$expected_status'" "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: a deployment receipt with $expected_status status was accepted" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if ! grep -q '^cast receipt ' "$LAST_CASE_DIR/calls.log" ||
+    grep -q '^cast code ' "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: runtime code was checked after rejecting a receipt with $expected_status status" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+  if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: a success message was printed after rejecting a receipt with $expected_status status" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  assert_no_summary "a receipt with $expected_status status"
 }
 
 assert_verified_summary() {
@@ -518,6 +553,16 @@ if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   exit 1
 fi
 echo "PASS: a failed deployment receipt fails verification"
+
+run_deploy_case missing-receipt-status 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 missing
+assert_receipt_status_rejected "missing"
+echo "PASS: a deployment receipt without a status fails before runtime code verification"
+
+run_deploy_case malformed-receipt-status 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 malformed
+assert_receipt_status_rejected "pending"
+echo "PASS: a deployment receipt with a malformed status fails before runtime code verification"
 
 MISMATCHED_RECEIPT_ADDRESS="0xabcdef0123456789abcdef0123456789abcdef01"
 run_deploy_case receipt-address-mismatch 11155111 "$EXPECTED_SIGNER" 0 \
