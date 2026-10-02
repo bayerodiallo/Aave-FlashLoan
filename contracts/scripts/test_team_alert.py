@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from io import StringIO
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from team_alert import (
     AlertConfigurationError,
@@ -475,6 +476,42 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             "Failed to deliver the alert; webhook details were withheld."
         ))
         self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+
+    def test_connection_and_dns_failures_are_generic_and_fail_delivery(self):
+        failures = (
+            (
+                "connection refused",
+                URLError(
+                    ConnectionRefusedError(
+                        111, f"Connection refused for {WEBHOOK_URL}"
+                    )
+                ),
+            ),
+            (
+                "DNS lookup failed",
+                URLError(
+                    socket.gaierror(
+                        -2, f"Name or service not known: {WEBHOOK_URL}"
+                    )
+                ),
+            ),
+        )
+        for failure_name, failure in failures:
+            with self.subTest(failure=failure_name):
+                stdout = StringIO()
+                stderr = StringIO()
+                with patch("team_alert.build_opener") as mocked_build_opener:
+                    mocked_build_opener.return_value.open.side_effect = failure
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = self.run_send()
+
+                self.assertEqual(result, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(
+                    stderr.getvalue().strip(),
+                    "Failed to deliver the alert; webhook details were withheld.",
+                )
+                self.assertNotIn(WEBHOOK_URL, stdout.getvalue() + stderr.getvalue())
 
     def test_successful_delivery_is_quiet(self):
         response = Mock()
