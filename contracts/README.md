@@ -153,10 +153,11 @@ QuoterV2 to simulate a 1 DAI swap. The quoted output must meet the configured
 minimum of 0.3 LINK. This check uses read-only RPC calls and does not require
 the test-wallet key or send a transaction.
 
-To run only the integration check, provide an archive-enabled Sepolia RPC URL.
+The historical fork regression requires an archive-enabled Sepolia RPC URL.
 The Tenderly public gateway below was verified with the pinned historical
 state; some public endpoints return block data but do not serve historical
-contract storage.
+contract storage. The current-block liquidity check is separate and does not
+read the historical snapshot.
 
 ```sh
 cd contracts
@@ -165,6 +166,13 @@ SEPOLIA_RPC_URL="https://sepolia.gateway.tenderly.co" \
   --use "$(command -v solc)" \
   --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
 ```
+
+The **Monitor Sepolia DAI-LINK liquidity** GitHub Actions workflow runs this
+current-block check every six hours and can also be started manually. It checks
+the live pool and quote, needs only the `SEPOLIA_RPC_URL` secret in the `sepolia`
+environment, and never reads the test-wallet key or invokes the deployment
+script. A missing or uninitialized pool, zero active liquidity, or a quote below
+0.3 LINK fails the workflow; GitHub Actions reports the failed run.
 
 For future testnet deployments, use the repository's **Deploy contracts to
 Sepolia** GitHub Actions workflow or run `contracts/scripts/deploy-sepolia.sh`

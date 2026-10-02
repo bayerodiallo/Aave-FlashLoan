@@ -120,7 +120,7 @@ contract AaveV3LeverageFlashLoanSepoliaTest {
     IVariableDebtTokenSepolia private variableDebtToken;
     IERC20Sepolia private aLinkToken;
 
-    function setUp() public {
+    function _setUpHistoricalRegression() private {
         vm.createSelectFork(
             vm.envString("SEPOLIA_RPC_URL"),
             FORK_BLOCK
@@ -148,6 +148,8 @@ contract AaveV3LeverageFlashLoanSepoliaTest {
     }
 
     function testRealSwapRouter02RouteAndAavePositionAccounting() public {
+        _setUpHistoricalRegression();
+
         uint256 collateralBefore = aLinkToken.balanceOf(TEST_ACCOUNT);
         uint256 debtBefore = variableDebtToken.balanceOf(TEST_ACCOUNT);
         (,,,,, uint256 healthFactorBefore) = aavePool.getUserAccountData(

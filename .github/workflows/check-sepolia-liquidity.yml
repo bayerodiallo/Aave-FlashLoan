@@ -1,0 +1,37 @@
+name: Monitor Sepolia DAI-LINK liquidity
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-sepolia-liquidity
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: sepolia
+    steps:
+      - name: Check out the monitoring source
+        uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Check live Sepolia pool and simulated swap output
+        working-directory: contracts
+        env:
+          SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
+        run: |
+          FOUNDRY_PROFILE=sepolia forge test \
+            --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol' \
+            --match-test 'testCurrentSepoliaPoolQuoteMeetsMinimum'
