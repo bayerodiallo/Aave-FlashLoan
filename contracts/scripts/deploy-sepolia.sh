@@ -65,15 +65,24 @@ else
 fi
 
 DEPLOYED_ADDRESS="$(
-  sed -nE 's/^Deployed to: (0x[[:xdigit:]]{40})$/\1/p' <<< "$DEPLOY_OUTPUT" |
+  sed -n 's/^Deployed to: //p' <<< "$DEPLOY_OUTPUT" |
     tail -n 1
 )"
 TRANSACTION_HASH="$(
-  sed -nE 's/^Transaction hash: (0x[[:xdigit:]]{64})$/\1/p' <<< "$DEPLOY_OUTPUT" |
+  sed -n 's/^Transaction hash: //p' <<< "$DEPLOY_OUTPUT" |
     tail -n 1
 )"
-if [[ -z "$DEPLOYED_ADDRESS" || -z "$TRANSACTION_HASH" ]]; then
+if ! grep -q '^Deployed to:' <<< "$DEPLOY_OUTPUT" ||
+  ! grep -q '^Transaction hash:' <<< "$DEPLOY_OUTPUT"; then
   echo "Deployment failed verification: forge create did not report a contract address and transaction hash." >&2
+  exit 1
+fi
+if [[ ! "$DEPLOYED_ADDRESS" =~ ^0x[[:xdigit:]]{40}$ ]]; then
+  echo "Deployment failed verification: forge create did not report a valid contract address." >&2
+  exit 1
+fi
+if [[ ! "$TRANSACTION_HASH" =~ ^0x[[:xdigit:]]{64}$ ]]; then
+  echo "Deployment failed verification: forge create did not report a valid transaction hash." >&2
   exit 1
 fi
 

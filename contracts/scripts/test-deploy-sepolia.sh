@@ -158,6 +158,8 @@ run_deploy_case() {
   local chain_id_status="${14:-0}"
   local receipt_status_mode="${15:-valid}"
   local wallet_address_status="${16:-0}"
+  local deployed_address="${17:-$EXPECTED_DEPLOYED_ADDRESS}"
+  local transaction_hash="${18:-$EXPECTED_TRANSACTION_HASH}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -184,8 +186,8 @@ run_deploy_case() {
     TEST_RECEIPT_STATUS="$receipt_status" \
     TEST_RECEIPT_STATUS_MODE="$receipt_status_mode" \
     TEST_RECEIPT_ADDRESS="$receipt_address" \
-    TEST_DEPLOYED_ADDRESS="$EXPECTED_DEPLOYED_ADDRESS" \
-    TEST_TRANSACTION_HASH="$EXPECTED_TRANSACTION_HASH" \
+    TEST_DEPLOYED_ADDRESS="$deployed_address" \
+    TEST_TRANSACTION_HASH="$transaction_hash" \
     TEST_RUNTIME_CODE="$runtime_code" \
     TEST_FORGE_CREATE_STATUS="$forge_create_status" \
     TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
@@ -258,6 +260,46 @@ assert_incomplete_forge_output_rejected() {
   fi
 
   assert_no_summary "Forge output missing $omitted_field"
+}
+
+assert_invalid_forge_metadata_rejected() {
+  local field="$1"
+  local expected_error="$2"
+  local post_create_rpc_calls
+
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq "$expected_error" "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: malformed Forge $field was not rejected with the verification error" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if ! grep -Fq 'forge create' "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: forge create did not run for malformed Forge $field" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+  post_create_rpc_calls="$(
+    awk '
+      /^forge create/ {
+        create_line = NR
+        created = 1
+      }
+      created && /^cast / && NR > create_line { print }
+    ' "$LAST_CASE_DIR/calls.log"
+  )"
+  if [[ -n "$post_create_rpc_calls" ]]; then
+    echo "FAIL: post-deployment RPC checks ran after Forge reported malformed $field" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+  if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: a success message was printed after Forge reported malformed $field" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  assert_no_summary "malformed Forge $field"
 }
 
 assert_receipt_status_rejected() {
@@ -541,6 +583,22 @@ run_deploy_case missing-transaction-hash 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 1
 assert_incomplete_forge_output_rejected "transaction hash"
 echo "PASS: missing Forge transaction hash fails before post-deployment RPC checks"
+
+MALFORMED_DEPLOYED_ADDRESS="0x1234"
+run_deploy_case malformed-forge-address 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
+  0 valid 0 "$MALFORMED_DEPLOYED_ADDRESS"
+assert_invalid_forge_metadata_rejected "contract address" \
+  'Deployment failed verification: forge create did not report a valid contract address.'
+echo "PASS: malformed Forge contract address fails before post-deployment RPC checks"
+
+MALFORMED_TRANSACTION_HASH="not-a-transaction-hash"
+run_deploy_case malformed-forge-transaction-hash 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
+  0 valid 0 "$EXPECTED_DEPLOYED_ADDRESS" "$MALFORMED_TRANSACTION_HASH"
+assert_invalid_forge_metadata_rejected "transaction hash" \
+  'Deployment failed verification: forge create did not report a valid transaction hash.'
+echo "PASS: malformed Forge transaction hash fails before post-deployment RPC checks"
 
 run_deploy_case missing-receipt 11155111 "$EXPECTED_SIGNER" 0 missing
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
