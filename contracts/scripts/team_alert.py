@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.parse import urlparse
 
 
@@ -33,6 +33,13 @@ MEASUREMENT_FIELDS = (
     "quote_link_wei",
     "active_liquidity_raw",
 )
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Reject redirects so webhook POSTs cannot be reported as delivered elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class AlertConfigurationError(ValueError):
@@ -240,7 +247,8 @@ def deliver_webhook(webhook_url, payload_path):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urlopen(request, timeout=20):
+        opener = build_opener(_NoRedirectHandler())
+        with opener.open(request, timeout=20):
             pass
     except (
         HTTPError,

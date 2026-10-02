@@ -9,6 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
+from urllib.request import HTTPRedirectHandler
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
@@ -401,7 +402,8 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             fp=None,
         )
         stderr = StringIO()
-        with patch("team_alert.urlopen", side_effect=http_error):
+        with patch("team_alert.build_opener") as mocked_build_opener:
+            mocked_build_opener.return_value.open.side_effect = http_error
             with redirect_stderr(stderr):
                 result = self.run_send()
 
@@ -411,12 +413,60 @@ class TeamAlertDeliveryTests(unittest.TestCase):
         ))
         self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
 
+    def test_redirect_responses_fail_generically_without_following_them(self):
+        redirect_url = (
+            "https://hooks.example.invalid/redirected/private-webhook-token"
+        )
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                http_error = HTTPError(
+                    WEBHOOK_URL,
+                    status,
+                    "Redirect",
+                    {"Location": redirect_url},
+                    fp=None,
+                )
+                opener = Mock()
+                opener.open.side_effect = http_error
+                stderr = StringIO()
+
+                with patch("team_alert.build_opener") as mocked_build_opener:
+                    mocked_build_opener.return_value = opener
+                    with redirect_stderr(stderr):
+                        result = self.run_send()
+
+                self.assertEqual(result, 1)
+                self.assertEqual(
+                    stderr.getvalue().strip(),
+                    "Failed to deliver the alert; webhook details were withheld.",
+                )
+                self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+                self.assertNotIn(redirect_url, stderr.getvalue())
+                mocked_build_opener.assert_called_once()
+                redirect_handler = mocked_build_opener.call_args.args[0]
+                request = Mock()
+                request.get_method.return_value = "POST"
+                self.assertIsInstance(redirect_handler, HTTPRedirectHandler)
+                self.assertIsNone(
+                    redirect_handler.redirect_request(
+                        request,
+                        None,
+                        status,
+                        "Redirect",
+                        {"Location": redirect_url},
+                        redirect_url,
+                    )
+                )
+                opener.open.assert_called_once()
+
     def test_timeout_fails_with_generic_output_and_no_webhook_url(self):
         stderr = StringIO()
         with patch(
-            "team_alert.urlopen",
-            side_effect=TimeoutError(f"timed out connecting to {WEBHOOK_URL}"),
-        ):
+            "team_alert.build_opener"
+        ) as mocked_build_opener:
+            mocked_build_opener.return_value.open.side_effect = TimeoutError(
+                f"timed out connecting to {WEBHOOK_URL}"
+            )
             with redirect_stderr(stderr):
                 result = self.run_send()
 
@@ -432,18 +482,27 @@ class TeamAlertDeliveryTests(unittest.TestCase):
         response.__exit__ = Mock(return_value=False)
         stdout = StringIO()
         stderr = StringIO()
-        with patch("team_alert.urlopen", return_value=response) as mocked_urlopen:
+        opener = Mock()
+        opener.open.return_value = response
+        with patch(
+            "team_alert.build_opener",
+            return_value=opener,
+        ) as mocked_build_opener:
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 result = self.run_send()
 
         self.assertEqual(result, 0)
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
-        request = mocked_urlopen.call_args.args[0]
+        request = opener.open.call_args.args[0]
         self.assertEqual(request.full_url, WEBHOOK_URL)
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.data, b'{"text":"test alert"}')
-        self.assertEqual(mocked_urlopen.call_args.kwargs["timeout"], 20)
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], 20)
+        self.assertIsInstance(
+            mocked_build_opener.call_args.args[0],
+            HTTPRedirectHandler,
+        )
         response.read.assert_not_called()
 
 
