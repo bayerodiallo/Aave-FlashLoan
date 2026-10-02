@@ -14,3 +14,17 @@ mtime_ms = 1790971492762
 storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:ef5d9b37-8b77-43ae-ab0a-572eefd3b82d/411dc6a6-c74c-43d8-8c24-e16ed50c3f7a/4423c5f4-4978-4897-957b-3d6e86e3346e"
 storage_version_token = "1790971519617334"
 content_type = "text/html"
+
+[[outputs]]
+id = "p9CCj7LrjA9vZkByGiG80"
+uri = "file://contracts/AUDIT_PREPARATION_REPORT.pdf"
+type = "pdf"
+title = "Rapport actualisé — PDF A4"
+description = "PDF de 7 pages prêt à imprimer, généré depuis le rapport vérifié au commit 80e4d7f7."
+logical_id = "088ba741-0257-4dfc-8788-72d7dce58a5a"
+content_hash = "sha256:c94bcdcecc7aa3401990d4da658819ed3b4256654094e163fd004b22fae8fd9e"
+size = 223729
+mtime_ms = 1790972568174
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:ef5d9b37-8b77-43ae-ab0a-572eefd3b82d/088ba741-0257-4dfc-8788-72d7dce58a5a/8c3ab35a-7916-4013-952c-91d273bbf079"
+storage_version_token = "1790972578150348"
+content_type = "application/pdf"
