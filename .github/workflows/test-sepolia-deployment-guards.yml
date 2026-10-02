@@ -14,6 +14,14 @@ jobs:
       - name: Check out the pull request source
         uses: actions/checkout@v4
 
+      - name: Install actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+
+      - name: Validate GitHub Actions workflows
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          bash scripts/check-github-workflows.sh
+
       - name: Run simulated Sepolia deployment guard tests
         working-directory: contracts
         run: bash ./scripts/test-deploy-sepolia.sh
