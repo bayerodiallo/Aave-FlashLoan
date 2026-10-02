@@ -122,7 +122,7 @@
         <p><strong>Contrat :</strong> Aave V3 leveraged-collateral flash-loan prototype</p>
         <p class="meta">
           État examiné : branche <code>main</code>, révision
-          <code>a150ad12a73a903708cb61abc2a101f209a33329</code> ·
+          <code>58ba1532104ea1f32d99533494a3e34137919bc5</code> ·
           2 octobre 2026 · Solidity 0.8.28
         </p>
       </header>
@@ -141,7 +141,9 @@
       <section>
         <h2>Résumé</h2>
         <p>
-          La révision examinée est <code>a150ad12a73a903708cb61abc2a101f209a33329</code>.
+          La révision examinée est <code>58ba1532104ea1f32d99533494a3e34137919bc5</code>.
+          Les sources Solidity restent identiques à celles du commit fourni
+          <code>e1af59756e3802c1e7576fa0fc4785aaab2f1cf2</code>.
           Les 8 tests Foundry mockés, les 5 tests d’intégration Sepolia, les 25
           garde-fous de déploiement et les 32 tests Python de monitoring et
           d’alertes passent. Le contrôle live et la régression historique passent
@@ -151,7 +153,7 @@
         <p>
           <span class="badge green">Blocage précédent résolu</span>
           Le contrôle live Sepolia s’est terminé au bloc
-          <code>11830787</code> : liquidité active
+          <code>11830951</code> : liquidité active
           <code>4092621011472362846694</code> et quote de
           <code>0.387834796591938661 LINK</code> pour 1 DAI, au-dessus du seuil
           de <code>0.3 LINK</code>. Les vérifications n’ont signé ni diffusé
@@ -215,7 +217,7 @@
           </p>
           <p>
             Le test live et la régression historique passent ensemble dans la
-            suite d’intégration. Au bloc <code>11830787</code>, le quote observé
+            suite d’intégration. Au bloc <code>11830951</code>, le quote observé
             est <code>0.387834796591938661 LINK</code> par DAI pour un seuil de
             <code>0.3 LINK</code>. Ce résultat est une observation ponctuelle,
             pas une garantie de liquidité ni de prix futurs.
@@ -326,7 +328,7 @@
               <td>Fork au bloc épinglé et lecture seule du réseau courant; aucune clé ni transaction diffusée.</td>
             </tr>
             <tr>
-              <td>Mesure live au bloc 11830787</td>
+              <td>Mesure live au bloc 11830951</td>
               <td><span class="badge green">Contrôle passé</span></td>
               <td>Liquidité active 4092621011472362846694; quote 0.387834796591938661 LINK/DAI; seuil 0.3.</td>
             </tr>
