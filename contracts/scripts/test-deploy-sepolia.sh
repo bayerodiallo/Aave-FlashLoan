@@ -15,7 +15,11 @@ set -euo pipefail
 printf 'cast %s\n' "$*" >> "$TEST_CALL_LOG"
 case "${1-}" in
   chain-id)
-    printf '%s\n' "$TEST_CHAIN_ID"
+    if [[ "$(grep -c '^cast chain-id' "$TEST_CALL_LOG")" -gt 1 ]]; then
+      printf '%s\n' "$TEST_POST_DEPLOY_CHAIN_ID"
+    else
+      printf '%s\n' "$TEST_CHAIN_ID"
+    fi
     ;;
   wallet)
     if [[ "${2-}" != "address" ]]; then
@@ -23,6 +27,17 @@ case "${1-}" in
       exit 2
     fi
     printf '%s\n' "$TEST_SIGNER"
+    ;;
+  receipt)
+    if [[ "$TEST_RECEIPT_RESULT" != "success" ]]; then
+      echo "transaction receipt not found" >&2
+      exit 1
+    fi
+    printf '{"status":"%s","contractAddress":"%s"}\n' \
+      "$TEST_RECEIPT_STATUS" "$TEST_DEPLOYED_ADDRESS"
+    ;;
+  code)
+    printf '%s\n' "$TEST_RUNTIME_CODE"
     ;;
   *)
     echo "Unexpected cast command: $*" >&2
@@ -41,6 +56,9 @@ case "${1-}" in
     exit "$TEST_FORGE_TEST_STATUS"
     ;;
   create)
+    printf 'Deployer: %s\n' "$TEST_SIGNER"
+    printf 'Deployed to: %s\n' "$TEST_DEPLOYED_ADDRESS"
+    printf 'Transaction hash: %s\n' "$TEST_TRANSACTION_HASH"
     ;;
   *)
     echo "Unexpected forge command: $*" >&2
@@ -52,6 +70,8 @@ STUB
 chmod +x "$STUB_BIN/cast" "$STUB_BIN/forge"
 
 EXPECTED_SIGNER="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
+EXPECTED_DEPLOYED_ADDRESS="0x0123456789abcdef0123456789abcdef01234567"
+EXPECTED_TRANSACTION_HASH="0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 LAST_CASE_DIR=""
 LAST_EXIT_STATUS=0
 
@@ -60,6 +80,10 @@ run_deploy_case() {
   local chain_id="$2"
   local signer="$3"
   local forge_test_status="$4"
+  local receipt_result="${5:-success}"
+  local receipt_status="${6:-0x1}"
+  local runtime_code="${7:-0x6000}"
+  local post_deploy_chain_id="${8:-$chain_id}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
 
@@ -67,8 +91,14 @@ run_deploy_case() {
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="not-a-real-private-key" \
     TEST_CALL_LOG="$case_dir/calls.log" \
     TEST_CHAIN_ID="$chain_id" \
+    TEST_POST_DEPLOY_CHAIN_ID="$post_deploy_chain_id" \
     TEST_SIGNER="$signer" \
     TEST_FORGE_TEST_STATUS="$forge_test_status" \
+    TEST_RECEIPT_RESULT="$receipt_result" \
+    TEST_RECEIPT_STATUS="$receipt_status" \
+    TEST_DEPLOYED_ADDRESS="$EXPECTED_DEPLOYED_ADDRESS" \
+    TEST_TRANSACTION_HASH="$EXPECTED_TRANSACTION_HASH" \
+    TEST_RUNTIME_CODE="$runtime_code" \
     PATH="$STUB_BIN:$PATH" \
     "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
     LAST_EXIT_STATUS=0
@@ -93,7 +123,7 @@ assert_ordered_calls() {
   local line
 
   for needle in "$@"; do
-    line="$(awk -v needle="$needle" 'index($0, needle) { print NR; exit }' "$LAST_CASE_DIR/calls.log")"
+    line="$(awk -v needle="$needle" -v previous="$previous_line" 'NR > previous && index($0, needle) { print NR; exit }' "$LAST_CASE_DIR/calls.log")"
     if [[ -z "$line" || "$line" -le "$previous_line" ]]; then
       echo "FAIL: expected calls in order, missing or misplaced: $needle" >&2
       cat "$LAST_CASE_DIR/calls.log" >&2
@@ -160,7 +190,67 @@ assert_ordered_calls \
   'cast chain-id' \
   'cast wallet address' \
   'forge test' \
-  'forge create'
-echo "PASS: forge create is reached only after chain, signer, and preflight checks"
+  'forge create' \
+  'cast chain-id' \
+  'cast receipt' \
+  'cast code'
+if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: successful deployment verification was not reported" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq 'not-a-real-private-key' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: the signing key was printed in deployment output" >&2
+  exit 1
+fi
+echo "PASS: successful deployment requires a confirmed receipt and runtime code"
+
+run_deploy_case missing-receipt 11155111 "$EXPECTED_SIGNER" 0 missing
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'no confirmed receipt was available' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a missing deployment receipt was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked without a receipt" >&2
+  exit 1
+fi
+echo "PASS: a missing deployment receipt fails verification"
+
+run_deploy_case failed-receipt 11155111 "$EXPECTED_SIGNER" 0 success 0x0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq "transaction receipt status was '0x0'" "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a reverted deployment transaction was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked for a reverted deployment" >&2
+  exit 1
+fi
+echo "PASS: a failed deployment receipt fails verification"
+
+run_deploy_case missing-runtime-code 11155111 "$EXPECTED_SIGNER" 0 success 0x1 0x
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'no runtime code exists' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a deployment address without runtime code was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: missing runtime code fails verification"
+
+run_deploy_case wrong-post-deploy-chain 11155111 "$EXPECTED_SIGNER" 0 success 0x1 0x6000 1
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'expected Sepolia (11155111)' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: deployment verification accepted a non-Sepolia RPC" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq 'cast receipt' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: receipt was checked after the RPC chain changed" >&2
+  exit 1
+fi
+echo "PASS: the post-deploy chain ID must still be Sepolia"
 
 echo "All Sepolia deployment guard tests passed."

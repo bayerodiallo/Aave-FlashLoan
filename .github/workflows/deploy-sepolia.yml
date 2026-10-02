@@ -29,7 +29,7 @@ jobs:
         working-directory: contracts
         run: bash ./scripts/test-deploy-sepolia.sh
 
-      - name: Run preflight and deploy with the designated wallet
+      - name: Run preflight, deploy, and verify the Sepolia deployment
         working-directory: contracts
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
