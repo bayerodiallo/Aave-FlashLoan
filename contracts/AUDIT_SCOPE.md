@@ -13,18 +13,18 @@ remains blocked until an independent audit and remediation review are complete.
 ## Current verification snapshot
 
 Verified on 2026-10-02 against commit
-`58ba1532104ea1f32d99533494a3e34137919bc5`. The Solidity contract and test
-sources are unchanged from the user-supplied commit
+`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`. The Solidity contract sources
+remain unchanged from the user-supplied commit
 `e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`:
 
 - 8 offline Solidity unit tests passed.
 - 5 Sepolia integration tests passed, including the pinned historical Aave /
   SwapRouter02 regression and the current-block liquidity/quote check.
-- The current-block read-only check observed block `11830951`, active liquidity
+- The current-block read-only check observed block `11831231`, active liquidity
   `4092621011472362846694`, and `0.387834796591938661 LINK` for 1 DAI, above
   the configured `0.3 LINK` minimum.
 - 25 deployment-guard tests passed.
-- 32 Python monitoring and alert tests passed (6 history/recording, 9 workflow,
+- 33 Python monitoring and alert tests passed (6 history/recording, 10 workflow,
   17 alert tests).
 - Bash syntax checks passed. No key was read and no transaction was signed or
   broadcast during these checks.

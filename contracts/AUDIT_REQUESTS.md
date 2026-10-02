@@ -39,13 +39,13 @@ accounting, slippage/deadlines, external token behavior, trust assumptions, and
 the deployment safeguards.
 
 The audit snapshot is commit
-`58ba1532104ea1f32d99533494a3e34137919bc5`. The Solidity contract and test
-sources are unchanged from commit
-`e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`; the later revision includes updated
-audit-preparation documentation. The project is explicitly Sepolia-only and
-has not been independently audited. A scope document and current preparation
-report are ready. We can provide source access through your approved secure
-process after NDA and delivery instructions are agreed.
+`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`. The Solidity contract sources are
+unchanged from commit `e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`; the current
+snapshot also includes expanded workflow tests for archive recovery. The
+project is explicitly Sepolia-only and has not been independently audited. A
+scope document and current preparation report are ready. We can provide source
+access through your approved secure process after NDA and delivery instructions
+are agreed.
 
 This is a request for availability and a proposal only. Please do not begin
 work or charge any amount until we have reviewed and explicitly accepted a
@@ -84,13 +84,13 @@ accounting, slippage/deadlines, external token behavior, trust assumptions, and
 the deployment safeguards.
 
 The audit snapshot is commit
-`58ba1532104ea1f32d99533494a3e34137919bc5`. The Solidity contract and test
-sources are unchanged from commit
-`e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`; the later revision includes updated
-audit-preparation documentation. The project is explicitly Sepolia-only and
-has not been independently audited. A scope document and current preparation
-report are ready. We can provide source access through your approved secure
-process after NDA and delivery instructions are agreed.
+`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`. The Solidity contract sources are
+unchanged from commit `e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`; the current
+snapshot also includes expanded workflow tests for archive recovery. The
+project is explicitly Sepolia-only and has not been independently audited. A
+scope document and current preparation report are ready. We can provide source
+access through your approved secure process after NDA and delivery instructions
+are agreed.
 
 This is a request for availability and a proposal only. Please do not begin
 work or charge any amount until we have reviewed and explicitly accepted a
