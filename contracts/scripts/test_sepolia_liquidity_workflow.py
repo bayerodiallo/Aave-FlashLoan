@@ -1,6 +1,14 @@
 import ast
+import csv
+import gzip
+import os
 import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -8,6 +16,17 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = (
     REPOSITORY_ROOT / ".github" / "workflows" / "check-sepolia-liquidity.yml"
 )
+HISTORY_FIELDS = [
+    "recorded_at_utc",
+    "run_id",
+    "commit_sha",
+    "check_status",
+    "block_number",
+    "quote_status",
+    "quote_link_per_dai",
+    "quote_link_wei",
+    "active_liquidity_raw",
+]
 
 
 def extract_job(workflow, job_name):
@@ -168,6 +187,16 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         cls.stale_condition = job_condition(cls.stale_job)
         cls.test_condition = job_condition(cls.test_job)
 
+    def run_history_workflow(self, script, environment, project_dir):
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=project_dir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
     def evaluate_jobs(
         self,
         event_name,
@@ -313,6 +342,277 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertLess(pending_upload, archive_upload)
         self.assertLess(archive_upload, trimmed_upload)
         self.assertLess(trimmed_upload, result_position)
+
+    def test_archive_upload_failure_resumes_without_losing_or_duplicating_history(
+        self,
+    ):
+        run_match = re.search(r"(?m)^        run: \|\n", self.check_job)
+        self.assertIsNotNone(run_match)
+        run_script = textwrap.dedent(self.check_job[run_match.end() :])
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            project_dir = root / "project"
+            release_dir = root / "release-assets"
+            bin_dir = root / "bin"
+            runner_temp = root / "runner-temp"
+            (project_dir / "scripts").mkdir(parents=True)
+            (project_dir / "contracts" / "scripts").mkdir(parents=True)
+            (project_dir / "monitoring").mkdir()
+            release_dir.mkdir()
+            bin_dir.mkdir()
+            runner_temp.mkdir()
+            shutil.copy2(
+                REPOSITORY_ROOT / "scripts" / "record-sepolia-liquidity.py",
+                project_dir / "scripts" / "record-sepolia-liquidity.py",
+            )
+            shutil.copy2(
+                REPOSITORY_ROOT / "contracts" / "scripts" / "team_alert.py",
+                project_dir / "contracts" / "scripts" / "team_alert.py",
+            )
+
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import os
+                    import shutil
+                    import sys
+                    from pathlib import Path
+
+                    args = sys.argv[1:]
+                    release_dir = Path(os.environ["FAKE_GH_RELEASE_DIR"])
+                    call_log = Path(os.environ["FAKE_GH_CALL_LOG"])
+                    with call_log.open("a", encoding="utf-8") as log:
+                        log.write(" ".join(args) + "\\n")
+
+                    if not args or args[0] != "release":
+                        sys.exit("Unexpected gh command")
+                    command = args[1]
+                    if command == "view":
+                        if not release_dir.is_dir():
+                            sys.exit(1)
+                        for asset in sorted(release_dir.iterdir()):
+                            print(asset.name)
+                    elif command == "create":
+                        release_dir.mkdir(parents=True, exist_ok=True)
+                    elif command == "download":
+                        name = args[args.index("--pattern") + 1]
+                        target_dir = Path(args[args.index("--dir") + 1])
+                        target_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(release_dir / name, target_dir / name)
+                    elif command == "upload":
+                        source = Path(args[3])
+                        destination = release_dir / source.name
+                        if (
+                            source.name == "sepolia-liquidity-archive-2000-02.csv.gz"
+                            and not Path(os.environ["FAIL_ARCHIVE_ONCE"]).exists()
+                        ):
+                            Path(os.environ["FAIL_ARCHIVE_ONCE"]).touch()
+                            print(
+                                "simulated archive upload interruption",
+                                file=sys.stderr,
+                            )
+                            sys.exit(1)
+                        if destination.exists() and "--clobber" not in args:
+                            sys.exit("Asset already exists")
+                        shutil.copy2(source, destination)
+                    elif command == "delete-asset":
+                        (release_dir / args[3]).unlink()
+                    else:
+                        sys.exit(f"Unexpected gh release command: {command}")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+
+            fake_forge = bin_dir / "forge"
+            fake_forge.write_text(
+                "#!/bin/sh\n"
+                "echo 'SEPOLIA_MONITOR_METRIC_BLOCK_NUMBER: 9000000'\n"
+                "echo 'SEPOLIA_MONITOR_METRIC_QUOTE_LINK_WEI: 400000000000000000'\n"
+                "echo 'SEPOLIA_MONITOR_METRIC_ACTIVE_LIQUIDITY: 123456'\n",
+                encoding="utf-8",
+            )
+            fake_forge.chmod(0o755)
+
+            now = datetime.now(timezone.utc)
+            rows = [
+                {
+                    "recorded_at_utc": "2000-01-10T00:00:00Z",
+                    "run_id": "jan-measurement-1",
+                    "commit_sha": "old",
+                    "check_status": "passed",
+                    "block_number": "10",
+                    "quote_status": "measured",
+                    "quote_link_per_dai": "0.3",
+                    "quote_link_wei": "300000000000000000",
+                    "active_liquidity_raw": "100",
+                },
+                {
+                    "recorded_at_utc": "2000-01-20T00:00:00Z",
+                    "run_id": "jan-measurement-2",
+                    "commit_sha": "old",
+                    "check_status": "passed",
+                    "block_number": "20",
+                    "quote_status": "measured",
+                    "quote_link_per_dai": "0.31",
+                    "quote_link_wei": "310000000000000000",
+                    "active_liquidity_raw": "110",
+                },
+                {
+                    "recorded_at_utc": "2000-02-10T00:00:00Z",
+                    "run_id": "feb-measurement-1",
+                    "commit_sha": "old",
+                    "check_status": "passed",
+                    "block_number": "30",
+                    "quote_status": "measured",
+                    "quote_link_per_dai": "0.32",
+                    "quote_link_wei": "320000000000000000",
+                    "active_liquidity_raw": "120",
+                },
+                {
+                    "recorded_at_utc": "2000-02-20T00:00:00Z",
+                    "run_id": "feb-measurement-2",
+                    "commit_sha": "old",
+                    "check_status": "passed",
+                    "block_number": "40",
+                    "quote_status": "measured",
+                    "quote_link_per_dai": "0.33",
+                    "quote_link_wei": "330000000000000000",
+                    "active_liquidity_raw": "130",
+                },
+                {
+                    "recorded_at_utc": now.strftime("%Y-%m-%dT00:00:00Z"),
+                    "run_id": "kept-current",
+                    "commit_sha": "current",
+                    "check_status": "passed",
+                    "block_number": "50",
+                    "quote_status": "measured",
+                    "quote_link_per_dai": "0.4",
+                    "quote_link_wei": "400000000000000000",
+                    "active_liquidity_raw": "200",
+                },
+            ]
+            initial_snapshot = release_dir / "sepolia-liquidity-state-100-1-1.csv"
+            with initial_snapshot.open("w", encoding="utf-8", newline="") as snapshot:
+                writer = csv.DictWriter(snapshot, fieldnames=HISTORY_FIELDS)
+                writer.writeheader()
+                writer.writerows(rows)
+
+            call_log = root / "gh-calls.txt"
+            fail_marker = root / "failed-once"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PATH": f"{bin_dir}{os.pathsep}{environment['PATH']}",
+                    "FAKE_GH_RELEASE_DIR": str(release_dir),
+                    "FAKE_GH_CALL_LOG": str(call_log),
+                    "FAIL_ARCHIVE_ONCE": str(fail_marker),
+                    "GITHUB_OUTPUT": str(root / "github-output.txt"),
+                    "GITHUB_RUN_ID": "200",
+                    "GITHUB_RUN_ATTEMPT": "1",
+                    "GITHUB_SHA": "current",
+                    "RUNNER_TEMP": str(runner_temp),
+                    "SEPOLIA_LIQUIDITY_MAX_AGE_HOURS": "12",
+                }
+            )
+
+            interrupted = self.run_history_workflow(
+                run_script, environment, project_dir
+            )
+            self.assertNotEqual(interrupted.returncode, 0, interrupted.stdout)
+            self.assertIn("simulated archive upload interruption", interrupted.stderr)
+            self.assertTrue(
+                (release_dir / "sepolia-liquidity-state-200-1-0.csv").exists()
+            )
+            self.assertTrue(
+                (release_dir / "sepolia-liquidity-archive-2000-01.csv.gz").exists()
+            )
+            self.assertFalse(
+                (release_dir / "sepolia-liquidity-archive-2000-02.csv.gz").exists()
+            )
+            with (release_dir / "sepolia-liquidity-state-200-1-0.csv").open(
+                encoding="utf-8", newline=""
+            ) as pending_snapshot:
+                pending_rows = list(csv.DictReader(pending_snapshot))
+            self.assertEqual(
+                [row["run_id"] for row in pending_rows],
+                [row["run_id"] for row in rows] + ["200"],
+            )
+            self.assertEqual(
+                sum(row["run_id"] == "200" for row in pending_rows), 1
+            )
+
+            environment["GITHUB_RUN_ATTEMPT"] = "2"
+            resumed = self.run_history_workflow(run_script, environment, project_dir)
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+
+            final_snapshot = release_dir / "sepolia-liquidity-state-200-2-1.csv"
+            self.assertTrue(final_snapshot.exists())
+            state_snapshots = sorted(
+                path.name
+                for path in release_dir.glob("sepolia-liquidity-state-*.csv")
+            )
+            self.assertEqual(state_snapshots, [final_snapshot.name])
+            with final_snapshot.open(encoding="utf-8", newline="") as snapshot:
+                active_rows = list(csv.DictReader(snapshot))
+            self.assertEqual(
+                [row["run_id"] for row in active_rows],
+                ["kept-current", "200"],
+            )
+            self.assertEqual(
+                sum(row["run_id"] == "200" for row in active_rows), 1
+            )
+
+            expected_archive_rows = {
+                "2000-01": rows[:2],
+                "2000-02": rows[2:4],
+            }
+            archived_runs = []
+            for month, expected_rows in expected_archive_rows.items():
+                archive_path = (
+                    release_dir / f"sepolia-liquidity-archive-{month}.csv.gz"
+                )
+                self.assertTrue(archive_path.exists())
+                with gzip.open(
+                    archive_path, "rt", encoding="utf-8", newline=""
+                ) as archive:
+                    archive_rows = list(csv.DictReader(archive))
+                actual_runs = [row["run_id"] for row in archive_rows]
+                self.assertEqual(archive_rows, expected_rows)
+                self.assertEqual(len(actual_runs), len(set(actual_runs)))
+                archived_runs.extend(actual_runs)
+
+            self.assertEqual(
+                sorted(archived_runs),
+                [
+                    "feb-measurement-1",
+                    "feb-measurement-2",
+                    "jan-measurement-1",
+                    "jan-measurement-2",
+                ],
+            )
+            self.assertEqual(len(archived_runs), len(set(archived_runs)))
+
+            calls = call_log.read_text(encoding="utf-8").splitlines()
+            pending_upload = calls.index(
+                "release upload sepolia-liquidity-history "
+                f"{runner_temp}/sepolia-liquidity-state-200-1-0.csv"
+            )
+            archive_dir = runner_temp / "sepolia-liquidity-archives"
+            january_failure_run_upload = calls.index(
+                f"release upload sepolia-liquidity-history "
+                f"{archive_dir}/sepolia-liquidity-archive-2000-01.csv.gz --clobber"
+            )
+            february_failure_run_upload = calls.index(
+                f"release upload sepolia-liquidity-history "
+                f"{archive_dir}/sepolia-liquidity-archive-2000-02.csv.gz --clobber"
+            )
+            self.assertLess(pending_upload, january_failure_run_upload)
+            self.assertLess(january_failure_run_upload, february_failure_run_upload)
 
     def test_manual_test_alert_is_limited_to_main(self):
         jobs = self.evaluate_jobs(
