@@ -59,7 +59,8 @@ if DEPLOY_OUTPUT="$(
   printf '%s\n' "$DEPLOY_OUTPUT"
 else
   DEPLOY_STATUS=$?
-  printf '%s\n' "$DEPLOY_OUTPUT" >&2
+  SAFE_DEPLOY_OUTPUT="${DEPLOY_OUTPUT//"$SEPOLIA_TEST_WALLET_PRIVATE_KEY"/[REDACTED]}"
+  printf '%s\n' "$SAFE_DEPLOY_OUTPUT" >&2
   echo "Deployment command failed with status $DEPLOY_STATUS." >&2
   exit "$DEPLOY_STATUS"
 fi

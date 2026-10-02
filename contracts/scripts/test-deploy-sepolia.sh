@@ -84,7 +84,7 @@ case "${1-}" in
     shift
     printf '%s\n' "$@" > "$TEST_FORGE_CREATE_ARGS_LOG"
     if [[ "$TEST_FORGE_CREATE_STATUS" -ne 0 ]]; then
-      echo "simulated forge create failure" >&2
+      echo "simulated forge create failure: $TEST_FORGE_FAILURE_OUTPUT" >&2
       exit "$TEST_FORGE_CREATE_STATUS"
     fi
     printf 'Deployer: %s\n' "$TEST_SIGNER"
@@ -170,6 +170,7 @@ run_deploy_case() {
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
+    TEST_FORGE_FAILURE_OUTPUT="$TEST_PRIVATE_KEY" \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     GITHUB_OUTPUT="$case_dir/outputs.txt" \
     GITHUB_RUN_ID=4242 \
@@ -552,9 +553,14 @@ run_deploy_case failed-create 11155111 "$EXPECTED_SIGNER" 0 \
   "$SIMULATED_CREATE_FAILURE_STATUS"
 if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_CREATE_FAILURE_STATUS" ]] ||
   ! grep -Fq "Deployment command failed with status $SIMULATED_CREATE_FAILURE_STATUS." "$LAST_CASE_DIR/output.log" ||
-  ! grep -Fq 'simulated forge create failure' "$LAST_CASE_DIR/output.log"; then
+  ! grep -Fq 'simulated forge create failure: [REDACTED]' "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: a failed contract creation did not preserve and report its status" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/summary.md"; then
+  echo "FAIL: the signing key was exposed in failed deployment output or summary" >&2
   exit 1
 fi
 POST_CREATE_RPC_CALLS="$(
