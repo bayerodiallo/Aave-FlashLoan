@@ -31,6 +31,17 @@ def job_condition(job):
     return condition
 
 
+def concurrency_group(workflow):
+    match = re.search(r"(?m)^  group:\s*(.*?)\s*$", workflow)
+    if not match:
+        raise AssertionError("Workflow is missing its concurrency group")
+
+    group = match.group(1)
+    if group.startswith("${{") and group.endswith("}}"):
+        group = group[3:-2].strip()
+    return group
+
+
 def evaluate_condition(condition, *, event_name, ref, test_alert, check_result):
     """Evaluate the small GitHub Actions expression subset used by this workflow."""
     expression = condition.replace("&&", " and ").replace("||", " or ")
@@ -85,10 +96,56 @@ def evaluate_condition(condition, *, event_name, ref, test_alert, check_result):
     return bool(evaluate(tree))
 
 
+def evaluate_concurrency_group(expression, *, event_name, test_alert):
+    """Evaluate the value-preserving boolean expression used for concurrency."""
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"\btrue\b", "True", expression)
+    expression = re.sub(r"\bfalse\b", "False", expression)
+    tree = ast.parse(expression, mode="eval")
+    context = {
+        "github": {"event_name": event_name},
+        "inputs": {"test_alert": test_alert},
+    }
+
+    def evaluate(node):
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in context:
+                return context[node.id]
+            raise AssertionError(f"Unsupported concurrency name: {node.id}")
+        if isinstance(node, ast.Attribute):
+            parent = evaluate(node.value)
+            if not isinstance(parent, dict) or node.attr not in parent:
+                raise AssertionError(f"Unsupported concurrency attribute: {node.attr}")
+            return parent[node.attr]
+        if isinstance(node, ast.BoolOp):
+            values = [evaluate(value) for value in node.values]
+            if isinstance(node.op, ast.And):
+                return next((value for value in values if not value), values[-1])
+            if isinstance(node.op, ast.Or):
+                return next((value for value in values if value), values[-1])
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left = evaluate(node.left)
+            right = evaluate(node.comparators[0])
+            if isinstance(node.ops[0], ast.Eq):
+                return left == right
+            if isinstance(node.ops[0], ast.NotEq):
+                return left != right
+        raise AssertionError(
+            f"Unsupported syntax in concurrency expression: {ast.dump(node)}"
+        )
+
+    return evaluate(tree)
+
+
 class SepoliaLiquidityWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.concurrency_group = concurrency_group(cls.workflow)
         cls.check_job = extract_job(cls.workflow, "check")
         cls.failure_job = extract_job(cls.workflow, "notify-failure")
         cls.test_job = extract_job(cls.workflow, "notify-test")
@@ -187,6 +244,29 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertFalse(jobs["check"])
         self.assertFalse(jobs["failure"])
         self.assertFalse(jobs["test"])
+
+    def test_test_alert_uses_separate_concurrency_from_monitoring(self):
+        test_alert_group = evaluate_concurrency_group(
+            self.concurrency_group,
+            event_name="workflow_dispatch",
+            test_alert=True,
+        )
+        scheduled_group = evaluate_concurrency_group(
+            self.concurrency_group,
+            event_name="schedule",
+            test_alert=False,
+        )
+        manual_monitor_group = evaluate_concurrency_group(
+            self.concurrency_group,
+            event_name="workflow_dispatch",
+            test_alert=False,
+        )
+
+        self.assertEqual(test_alert_group, "check-sepolia-liquidity-test-alert")
+        self.assertEqual(scheduled_group, "check-sepolia-liquidity")
+        self.assertEqual(manual_monitor_group, "check-sepolia-liquidity")
+        self.assertEqual(scheduled_group, manual_monitor_group)
+        self.assertNotEqual(test_alert_group, scheduled_group)
 
 
 if __name__ == "__main__":
