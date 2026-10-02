@@ -68,8 +68,12 @@ case "${1-}" in
       exit "$TEST_FORGE_CREATE_STATUS"
     fi
     printf 'Deployer: %s\n' "$TEST_SIGNER"
-    printf 'Deployed to: %s\n' "$TEST_DEPLOYED_ADDRESS"
-    printf 'Transaction hash: %s\n' "$TEST_TRANSACTION_HASH"
+    if [[ "$TEST_OMIT_DEPLOYED_ADDRESS" != "1" ]]; then
+      printf 'Deployed to: %s\n' "$TEST_DEPLOYED_ADDRESS"
+    fi
+    if [[ "$TEST_OMIT_TRANSACTION_HASH" != "1" ]]; then
+      printf 'Transaction hash: %s\n' "$TEST_TRANSACTION_HASH"
+    fi
     ;;
   *)
     echo "Unexpected forge command: $*" >&2
@@ -113,6 +117,8 @@ run_deploy_case() {
   local receipt_address="${9-$EXPECTED_DEPLOYED_ADDRESS}"
   local forge_create_status="${10:-0}"
   local runtime_code_status="${11:-0}"
+  local omit_deployed_address="${12:-0}"
+  local omit_transaction_hash="${13:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -136,6 +142,8 @@ run_deploy_case() {
     TEST_RUNTIME_CODE="$runtime_code" \
     TEST_FORGE_CREATE_STATUS="$forge_create_status" \
     TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
+    TEST_OMIT_DEPLOYED_ADDRESS="$omit_deployed_address" \
+    TEST_OMIT_TRANSACTION_HASH="$omit_transaction_hash" \
     PATH="$STUB_BIN:$PATH" \
     "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
     LAST_EXIT_STATUS=0
@@ -165,6 +173,37 @@ assert_no_summary() {
     cat "$LAST_CASE_DIR/summary.md" >&2
     exit 1
   fi
+}
+
+assert_incomplete_forge_output_rejected() {
+  local omitted_field="$1"
+  local expected_error='Deployment failed verification: forge create did not report a contract address and transaction hash.'
+
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq "$expected_error" "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: missing Forge $omitted_field was not rejected with the verification error" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if ! grep -Fq 'forge create' "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: forge create did not run for missing Forge $omitted_field" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+  if [[ "$(grep -c '^cast chain-id' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    grep -Eq '^cast (receipt|code) ' "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: post-deployment RPC checks ran after Forge omitted $omitted_field" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+  if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: a success message was printed after Forge omitted $omitted_field" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  assert_no_summary "Forge output missing $omitted_field"
 }
 
 assert_verified_summary() {
@@ -340,6 +379,16 @@ if [[ -n "$POST_CREATE_RPC_CALLS" ]]; then
 fi
 assert_no_summary "a failed contract creation"
 echo "PASS: failed contract creation reports its status and skips post-deployment RPC checks"
+
+run_deploy_case missing-deployed-address 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 1 0
+assert_incomplete_forge_output_rejected "contract address"
+echo "PASS: missing Forge contract address fails before post-deployment RPC checks"
+
+run_deploy_case missing-transaction-hash 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 1
+assert_incomplete_forge_output_rejected "transaction hash"
+echo "PASS: missing Forge transaction hash fails before post-deployment RPC checks"
 
 run_deploy_case missing-receipt 11155111 "$EXPECTED_SIGNER" 0 missing
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
