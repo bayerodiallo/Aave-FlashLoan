@@ -38,6 +38,10 @@ case "${1-}" in
       "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
     ;;
   code)
+    if [[ "$TEST_RUNTIME_CODE_STATUS" -ne 0 ]]; then
+      echo "simulated runtime-code RPC failure" >&2
+      exit "$TEST_RUNTIME_CODE_STATUS"
+    fi
     printf '%s\n' "$TEST_RUNTIME_CODE"
     ;;
   *)
@@ -108,6 +112,7 @@ run_deploy_case() {
   local post_deploy_chain_id="${8:-$chain_id}"
   local receipt_address="${9-$EXPECTED_DEPLOYED_ADDRESS}"
   local forge_create_status="${10:-0}"
+  local runtime_code_status="${11:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -130,6 +135,7 @@ run_deploy_case() {
     TEST_TRANSACTION_HASH="$EXPECTED_TRANSACTION_HASH" \
     TEST_RUNTIME_CODE="$runtime_code" \
     TEST_FORGE_CREATE_STATUS="$forge_create_status" \
+    TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
     PATH="$STUB_BIN:$PATH" \
     "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
     LAST_EXIT_STATUS=0
@@ -419,6 +425,25 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
 fi
 assert_no_summary "missing runtime code"
 echo "PASS: missing runtime code fails verification"
+
+SIMULATED_RUNTIME_CODE_FAILURE_STATUS=42
+run_deploy_case failed-runtime-code-request 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 \
+  "$SIMULATED_RUNTIME_CODE_FAILURE_STATUS"
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'simulated runtime-code RPC failure' "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq 'could not read runtime code' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed runtime-code request was accepted or not reported" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if ! grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: the failed runtime-code request was not exercised" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+assert_no_summary "a failed runtime-code request"
+echo "PASS: a failed runtime-code request fails verification without a success summary"
 
 run_deploy_case wrong-post-deploy-chain 11155111 "$EXPECTED_SIGNER" 0 success 0x1 0x6000 1
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
