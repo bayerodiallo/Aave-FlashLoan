@@ -51,15 +51,17 @@ case "${1-}" in
       exit 1
     fi
     if [[ "$TEST_RECEIPT_STATUS_MODE" == "missing" ]]; then
-      printf '{"contractAddress":"%s"}\n' "$TEST_RECEIPT_ADDRESS"
+      printf '{"transactionHash":"%s","contractAddress":"%s"}\n' \
+        "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_ADDRESS"
       exit 0
     fi
     if [[ "$TEST_RECEIPT_STATUS_MODE" == "malformed" ]]; then
-      printf '{"status":"pending","contractAddress":"%s"}\n' "$TEST_RECEIPT_ADDRESS"
+      printf '{"transactionHash":"%s","status":"pending","contractAddress":"%s"}\n' \
+        "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_ADDRESS"
       exit 0
     fi
-    printf '{"status":"%s","contractAddress":"%s"}\n' \
-      "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
+    printf '{"transactionHash":"%s","status":"%s","contractAddress":"%s"}\n' \
+      "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
     ;;
   code)
     if [[ "$TEST_RUNTIME_CODE_STATUS" -ne 0 ]]; then
@@ -165,6 +167,7 @@ run_deploy_case() {
   local deployed_address="${17:-$EXPECTED_DEPLOYED_ADDRESS}"
   local transaction_hash="${18:-$EXPECTED_TRANSACTION_HASH}"
   local post_deploy_chain_id_status="${19:-0}"
+  local receipt_transaction_hash="${20:-$EXPECTED_TRANSACTION_HASH}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -193,6 +196,7 @@ run_deploy_case() {
     TEST_RECEIPT_STATUS="$receipt_status" \
     TEST_RECEIPT_STATUS_MODE="$receipt_status_mode" \
     TEST_RECEIPT_ADDRESS="$receipt_address" \
+    TEST_RECEIPT_TRANSACTION_HASH="$receipt_transaction_hash" \
     TEST_DEPLOYED_ADDRESS="$deployed_address" \
     TEST_TRANSACTION_HASH="$transaction_hash" \
     TEST_RUNTIME_CODE="$runtime_code" \
@@ -681,6 +685,31 @@ if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   exit 1
 fi
 echo "PASS: a mismatched receipt address fails before runtime code is checked"
+
+MISMATCHED_RECEIPT_TRANSACTION_HASH="0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+run_deploy_case receipt-transaction-hash-mismatch 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
+  0 valid 0 "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" 0 \
+  "$MISMATCHED_RECEIPT_TRANSACTION_HASH"
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'the receipt transaction hash did not match the transaction reported by Forge' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a successful receipt containing a different transaction hash was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if ! grep -q '^cast receipt ' "$LAST_CASE_DIR/calls.log" ||
+  grep -q '^cast code ' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked after rejecting a receipt with a different transaction hash" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: deployment success was reported after rejecting a receipt with a different transaction hash" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a receipt with a different transaction hash"
+echo "PASS: a receipt with a different transaction hash fails before runtime code is checked"
 
 run_deploy_case empty-receipt-address 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 ""

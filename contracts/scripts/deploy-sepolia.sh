@@ -116,6 +116,12 @@ if ! jq -e 'type == "object"' <<< "$RECEIPT" > /dev/null 2>&1; then
   exit 1
 fi
 
+RECEIPT_TRANSACTION_HASH="$(jq -r '.transactionHash // empty' <<< "$RECEIPT")"
+if [[ "${RECEIPT_TRANSACTION_HASH,,}" != "${TRANSACTION_HASH,,}" ]]; then
+  echo "Deployment failed verification: the receipt transaction hash did not match the transaction reported by Forge." >&2
+  exit 1
+fi
+
 RECEIPT_STATUS="$(jq -r 'if .status == null then "" else (.status | tostring | ascii_downcase) end' <<< "$RECEIPT")"
 RECEIPT_ADDRESS="$(jq -r '.contractAddress // empty' <<< "$RECEIPT")"
 if [[ "$RECEIPT_STATUS" != "0x1" && "$RECEIPT_STATUS" != "1" ]]; then
