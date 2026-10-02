@@ -165,6 +165,16 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertIn("--kind failure", self.failure_job)
         self.assertIn("Send failure notification to the team channel", self.failure_job)
 
+    def test_failed_check_is_recorded_before_the_workflow_returns_failure(self):
+        run_start = self.check_job.index("        run: |")
+        run_script = self.check_job[run_start:]
+
+        self.assertLess(run_script.index("set +e"), run_script.index("forge test"))
+        self.assertIn('check_status=failed', run_script)
+        recorder_position = run_script.index("python3 scripts/record-sepolia-liquidity.py")
+        final_exit_position = run_script.index('exit "$test_status"')
+        self.assertLess(recorder_position, final_exit_position)
+
     def test_manual_test_alert_is_limited_to_main(self):
         jobs = self.evaluate_jobs(
             "workflow_dispatch",
