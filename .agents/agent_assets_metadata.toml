@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "0sH_U9xN_PJgCd5ZcgEJc"
+uri = "file://contracts/AUDIT_PREPARATION_REPORT.html"
+type = "html"
+title = "Rapport de préparation à l’audit"
+description = "Revue ciblée du contrat Aave V3, tests effectués, risques à examiner et blocage actuel du contrôle live Sepolia."
+logical_id = "411dc6a6-c74c-43d8-8c24-e16ed50c3f7a"
+content_hash = "sha256:30ff97c7afa0a2ce3ad02f112c69fe2ec19962b40a78f56da7fbd45041798855"
+size = 16415
+mtime_ms = 1790927555428
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:ef5d9b37-8b77-43ae-ab0a-572eefd3b82d/411dc6a6-c74c-43d8-8c24-e16ed50c3f7a/29d69a58-841c-48a4-84c7-8d7a6d042a93"
+storage_version_token = "1790927589696413"
+content_type = "text/html"

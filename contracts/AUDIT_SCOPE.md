@@ -1,5 +1,8 @@
 # Audit handoff
 
+See [AUDIT_PREPARATION_REPORT.html](AUDIT_PREPARATION_REPORT.html) for the
+current verification results and pre-audit observations.
+
 ## Status and intended use
 
 This document prepares the Sepolia-only prototype for an independent review. It

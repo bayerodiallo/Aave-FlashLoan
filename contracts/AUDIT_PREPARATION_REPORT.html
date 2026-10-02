@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rapport de préparation à l’audit — Aave V3 Leverage</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #172b3a;
+        --muted: #536777;
+        --line: #d5e0e7;
+        --paper: #ffffff;
+        --canvas: #f1f6f8;
+        --blue: #165d83;
+        --red-bg: #fff0ec;
+        --red-line: #b84128;
+        --amber-bg: #fff7e5;
+        --amber-line: #b97800;
+        --green-bg: #edf8f0;
+        --green-line: #37804c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--ink);
+        font: 16px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      main {
+        width: min(980px, calc(100% - 32px));
+        margin: 36px auto;
+        padding: clamp(24px, 5vw, 56px);
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        box-shadow: 0 12px 36px #17384a12;
+      }
+      .eyebrow {
+        color: var(--blue);
+        font-size: 0.78rem;
+        font-weight: 750;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+      h1, h2, h3 { line-height: 1.2; }
+      h1 { max-width: 760px; margin: 8px 0 12px; font-size: clamp(2rem, 5vw, 3rem); }
+      h2 { margin: 34px 0 12px; font-size: 1.45rem; }
+      h3 { margin: 0 0 7px; font-size: 1.05rem; }
+      p { margin: 8px 0 14px; }
+      a { color: var(--blue); overflow-wrap: anywhere; }
+      .meta, .muted { color: var(--muted); }
+      .meta { font-size: 0.92rem; }
+      .callout {
+        margin: 22px 0;
+        padding: 16px 18px;
+        border-left: 5px solid var(--red-line);
+        border-radius: 8px;
+        background: var(--red-bg);
+      }
+      .callout p:last-child { margin-bottom: 0; }
+      .finding {
+        margin: 14px 0;
+        padding: 17px 19px;
+        border: 1px solid var(--line);
+        border-left: 5px solid var(--amber-line);
+        border-radius: 9px;
+      }
+      .finding.blocker { border-left-color: var(--red-line); background: #fffaf8; }
+      .finding.info { border-left-color: var(--blue); }
+      .finding.ops { border-left-color: var(--amber-line); }
+      .badge {
+        display: inline-block;
+        margin: 0 7px 5px 0;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--amber-bg);
+        color: #704b00;
+        font-size: 0.78rem;
+        font-weight: 750;
+        white-space: nowrap;
+      }
+      .badge.red { background: var(--red-bg); color: #8e2e1e; }
+      .badge.green { background: var(--green-bg); color: #28613a; }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 14px 0 20px;
+        font-size: 0.94rem;
+      }
+      th, td { padding: 11px 12px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+      th { background: #eef4f7; }
+      code {
+        padding: 0.12em 0.35em;
+        border-radius: 4px;
+        background: #eef3f6;
+        font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        overflow-wrap: anywhere;
+      }
+      ul, ol { padding-left: 1.3rem; }
+      li { margin: 6px 0; }
+      footer {
+        margin-top: 36px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+      @media print {
+        body { background: #fff; }
+        main { width: 100%; margin: 0; padding: 20px; border: 0; box-shadow: none; }
+        .finding, table, .callout { break-inside: avoid; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">Dossier de remise à l’auditeur indépendant</p>
+        <h1>Rapport de préparation à l’audit</h1>
+        <p><strong>Contrat :</strong> Aave V3 leveraged-collateral flash-loan prototype</p>
+        <p class="meta">
+          État examiné : branche <code>main</code>, révision
+          <code>85191950e73660fc1a331d0b6f6c85bfc001bb6e</code> ·
+          2 octobre 2026 · Solidity 0.8.28
+        </p>
+      </header>
+
+      <section class="callout">
+        <h2 style="margin-top:0">Ce document n’est pas un audit</h2>
+        <p>
+          Il s’agit d’une revue de préparation et d’un relevé de vérifications,
+          pas d’une certification, d’une garantie d’absence de vulnérabilité ou
+          d’une approbation pour des fonds réels. L’audit indépendant et la
+          correction de ses conclusions restent obligatoires avant tout usage
+          mainnet. Le contrat demeure limité à Sepolia.
+        </p>
+      </section>
+
+      <section>
+        <h2>Résumé</h2>
+        <p>
+          Le contrat et ses tests locaux se compilent. Les 8 tests Foundry
+          mockés et les tests du garde-fou de déploiement passent. La régression
+          historique sur fork Sepolia passe également. Aucun défaut critique ou
+          élevé n’a été confirmé dans cette revue ciblée; cela ne constitue pas
+          une preuve qu’il n’en existe pas.
+        </p>
+        <p>
+          <span class="badge red">Bloqueur opérationnel</span>
+          Le contrôle live Sepolia échoue après avoir trouvé le pool DAI/LINK et
+          lu une liquidité active non nulle, avant que le test ne termine la
+          vérification du quote. Un appel QuoterV2 séparé, en lecture seule,
+          renvoie toutefois <code>0.387834796591938661 LINK</code> par DAI,
+          au-dessus du minimum configuré de <code>0.3 LINK</code>. La cause du
+          revert du test live n’est pas établie. Comme le script de déploiement
+          exécute cette prévalidation avant tout broadcast, le déploiement reste
+          bloqué tant que ce contrôle n’est pas réparé et repassé.
+        </p>
+      </section>
+
+      <section>
+        <h2>Périmètre examiné</h2>
+        <ul>
+          <li><a href="AaveV3LeverageFlashLoan.sol">Contrat et interfaces Solidity</a></li>
+          <li><a href="test/AaveV3LeverageFlashLoan.t.sol">Tests unitaires mockés</a></li>
+          <li><a href="integration/AaveV3LeverageFlashLoanSepolia.t.sol">Tests d’intégration/fork Sepolia</a></li>
+          <li><a href="scripts/deploy-sepolia.sh">Script de déploiement Sepolia</a></li>
+          <li><a href="scripts/test-deploy-sepolia.sh">Tests du garde-fou de déploiement</a></li>
+          <li><a href="../.github/workflows/deploy-sepolia.yml">Workflow GitHub Actions de déploiement</a></li>
+          <li><a href="AUDIT_SCOPE.md">Périmètre, hypothèses et commandes reproductibles</a></li>
+        </ul>
+        <p>
+          La revue n’a pas exécuté d’analyseur spécialisé Solidity, de fuzzing,
+          de preuve formelle ou d’audit indépendant. Les tests passants ne
+          couvrent pas l’ensemble des propriétés de sécurité.
+        </p>
+      </section>
+
+      <section>
+        <h2>Constats à remettre à l’auditeur</h2>
+
+        <article class="finding blocker">
+          <span class="badge red">PRE-01 · Bloqueur opérationnel</span>
+          <h3>Le contrôle live Sepolia échoue sans raison exploitable</h3>
+          <p>
+            <code>testCurrentSepoliaPoolQuoteMeetsMinimum</code> échoue lors de
+            l’exécution de la suite d’intégration. La trace montre que le
+            factory retrouve le pool DAI/LINK fee 500, que <code>slot0</code>
+            est initialisé et que <code>liquidity()</code> retourne une valeur
+            non nulle. La trace se termine ensuite par un revert générique;
+            elle ne confirme pas que l’appel QuoterV2 du test a été atteint.
+          </p>
+          <p>
+            Un appel direct et non signé à QuoterV2 sur le même endpoint RPC
+            renvoie <code>0.387834796591938661 LINK</code> pour 1 DAI, supérieur
+            au seuil de <code>0.3 LINK</code>. Le test historique du routeur
+            SwapRouter02 et de l’état Aave, sur le fork épinglé, passe.
+          </p>
+          <p>
+            <strong>Suite requise :</strong> diagnostiquer le revert du contrôle
+            live, faire passer séparément le test de quote courant, puis
+            relancer tout le préflight. Ne pas contourner le préflight pour
+            déployer.
+          </p>
+        </article>
+
+        <article class="finding info">
+          <span class="badge">OBS-01 · Hypothèse de confiance</span>
+          <h3>Le contrat ne prouve pas l’identité des contrats Aave et Uniswap</h3>
+          <p>
+            Le constructeur impose Sepolia, des adresses non nulles et la
+            présence de bytecode. Il ne vérifie pas lui-même que ces adresses
+            sont le Pool Aave et le SwapRouter02 officiels. La sécurité dépend
+            donc des adresses du script de déploiement et de leur vérification
+            externe à partir des registres officiels.
+          </p>
+          <p>
+            <strong>À confirmer pendant l’audit :</strong> identité, réseau,
+            code déployé, ABI, registre officiel et absence de changement
+            inattendu pour chaque dépendance.
+          </p>
+        </article>
+
+        <article class="finding info">
+          <span class="badge">OBS-02 · Choix de conception</span>
+          <h3>Les routes intermédiaires Uniswap ne sont pas allowlistées</h3>
+          <p>
+            Le contrat valide la forme du chemin et ses tokens de départ et
+            d’arrivée, mais laisse l’appelant choisir les pools, les fee tiers
+            et les tokens intermédiaires. Le minimum de sortie est également
+            fourni par l’appelant. Le garde-fou protège uniquement contre un
+            résultat inférieur à ce minimum, pas contre un minimum mal estimé
+            ou une route économiquement mauvaise.
+          </p>
+          <p>
+            <strong>À trancher :</strong> confirmer que ce contrôle appartient
+            bien à l’appelant, ou ajouter des limites de route si l’interface
+            cible ne doit pas exposer ce choix.
+          </p>
+        </article>
+
+        <article class="finding info">
+          <span class="badge">OBS-03 · Limite de protection</span>
+          <h3>Le seuil de Health Factor n’est vérifié qu’à la fin de la transaction</h3>
+          <p>
+            Le seuil minimal, par défaut jamais inférieur à 1.5, est vérifié
+            après l’ouverture de la dette et l’ajout du collatéral. Ce contrôle
+            ne garantit pas le maintien de ce Health Factor après des variations
+            de prix, d’oracle, de taux ou d’état du protocole.
+          </p>
+        </article>
+
+        <article class="finding ops">
+          <span class="badge">OPS-01 · Durcissement opérationnel</span>
+          <h3>La clé de test est transmise aux outils via leurs arguments CLI</h3>
+          <p>
+            Le script passe la valeur du secret aux commandes
+            <code>cast wallet address --private-key</code> et
+            <code>forge create --private-key</code>. Elle n’est pas écrite dans
+            le dépôt et les tests du script vérifient qu’elle n’est pas
+            imprimée dans sa sortie; toutefois, les arguments de processus
+            peuvent être visibles à d’autres processus du même hôte.
+          </p>
+          <p>
+            <strong>À examiner :</strong> confirmer le modèle d’isolation des
+            runners et préférer, si possible, un mécanisme de signature qui
+            n’expose pas la clé dans les arguments de processus. Le secret
+            réel n’a pas été lu ni inclus dans ce rapport.
+          </p>
+        </article>
+      </section>
+
+      <section>
+        <h2>Résultats de vérification</h2>
+        <table>
+          <thead>
+            <tr><th>Vérification</th><th>Résultat</th><th>Portée / limite</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Compilation Foundry avec solc 0.8.28</td>
+              <td><span class="badge green">Réussie</span></td>
+              <td>Compilation des contrats et des tests locaux.</td>
+            </tr>
+            <tr>
+              <td>Tests Foundry mockés hors ligne</td>
+              <td><span class="badge green">8 réussis</span></td>
+              <td>Callback, délégation, échéances, slippage, chemin, approvals et Health Factor.</td>
+            </tr>
+            <tr>
+              <td>Tests du script de déploiement</td>
+              <td><span class="badge green">Réussis</span></td>
+              <td>Refus réseau/signer, échec préflight, reçu, statut, code runtime et ordre des étapes.</td>
+            </tr>
+            <tr>
+              <td>Syntaxe Bash des scripts de déploiement</td>
+              <td><span class="badge green">Réussie</span></td>
+              <td><code>bash -n</code> sur le script et son test.</td>
+            </tr>
+            <tr>
+              <td>Régression historique Aave + vrai SwapRouter02</td>
+              <td><span class="badge green">Réussie</span></td>
+              <td>Fork local au bloc Sepolia épinglé; aucun portefeuille privé ni broadcast.</td>
+            </tr>
+            <tr>
+              <td>Contrôle live du pool et du quote Sepolia</td>
+              <td><span class="badge red">Échec à diagnostiquer</span></td>
+              <td>Pool initialisé et liquidité non nulle observés; le test revert avant de confirmer le quote.</td>
+            </tr>
+            <tr>
+              <td>Quote QuoterV2 direct en lecture seule</td>
+              <td><span class="badge green">0.387834796591938661 LINK</span></td>
+              <td>1 DAI, fee 500; résultat supérieur au seuil de 0.3 LINK au moment du contrôle.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Contrôles de déploiement observés</h2>
+        <ul>
+          <li>Le workflow est manuel, limité à <code>main</code> et à l’environnement <code>sepolia</code>.</li>
+          <li>Le script refuse un chain ID différent de 11155111 ou un signataire différent du portefeuille de test désigné.</li>
+          <li>Le préflight historique et le contrôle courant précèdent le broadcast; un échec doit interrompre le déploiement.</li>
+          <li>Après broadcast, le script vérifie le réseau, le reçu confirmé, son statut, l’adresse du contrat et le bytecode runtime.</li>
+          <li>La suite de tests confirme que les conditions négatives n’appellent pas <code>forge create</code>.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Recommandations avant remise finale</h2>
+        <ol>
+          <li>Résoudre PRE-01 et conserver le préflight bloquant en cas d’échec.</li>
+          <li>Remettre à l’auditeur cette révision exacte, le fichier <code>AUDIT_SCOPE.md</code> et les commandes de test reproductibles.</li>
+          <li>Demander une revue explicite du callback Aave, de la délégation variable, du calcul du Health Factor, de la comptabilité par delta de solde, du chemin Uniswap et des tokens non standards.</li>
+          <li>Demander la vérification des adresses de dépendances et de la stratégie de gestion des clés du workflow.</li>
+          <li>Après audit, corriger les constats, refaire les tests et faire réexaminer les changements avant toute décision mainnet.</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>Conclusion</h2>
+        <p>
+          Le dossier contient un périmètre clair, des tests offline utiles, une
+          régression historique réussie et un garde-fou de déploiement qui
+          échoue de façon conservatrice. Le contrôle live Sepolia n’est
+          actuellement pas vert et doit être réparé avant un prochain
+          déploiement. Cette préparation peut accompagner une première revue
+          indépendante, mais ne remplace ni l’audit du contrat ni l’analyse
+          économique et protocolaire des intégrations.
+        </p>
+      </section>
+
+      <footer>
+        Rapport préparé à partir des sources du dépôt et des vérifications
+        énumérées ci-dessus. Aucun secret, clé privée ou identifiant
+        d’authentification n’est inclus.
+      </footer>
+    </main>
+  </body>
+</html>
