@@ -122,7 +122,7 @@
         <p><strong>Contrat :</strong> Aave V3 leveraged-collateral flash-loan prototype</p>
         <p class="meta">
           État examiné : branche <code>main</code>, révision
-          <code>e1af59756e3802c1e7576fa0fc4785aaab2f1cf2</code> ·
+          <code>a150ad12a73a903708cb61abc2a101f209a33329</code> ·
           2 octobre 2026 · Solidity 0.8.28
         </p>
       </header>
@@ -141,17 +141,17 @@
       <section>
         <h2>Résumé</h2>
         <p>
-          La révision examinée est <code>e1af59756e3802c1e7576fa0fc4785aaab2f1cf2</code>.
+          La révision examinée est <code>a150ad12a73a903708cb61abc2a101f209a33329</code>.
           Les 8 tests Foundry mockés, les 5 tests d’intégration Sepolia, les 25
-          garde-fous de déploiement et les 31 tests Python de monitoring et
+          garde-fous de déploiement et les 32 tests Python de monitoring et
           d’alertes passent. Le contrôle live et la régression historique passent
-          tous deux. Aucun défaut critique ou élevé n’a été confirmé dans cette
-          revue ciblée; cela ne prouve pas qu’il n’en existe pas.
+          tous deux. Cela ne constitue pas un audit spécialisé : aucun rapport
+          indépendant n’a été produit pour cette révision.
         </p>
         <p>
           <span class="badge green">Blocage précédent résolu</span>
           Le contrôle live Sepolia s’est terminé au bloc
-          <code>11829996</code> : liquidité active
+          <code>11830787</code> : liquidité active
           <code>4092621011472362846694</code> et quote de
           <code>0.387834796591938661 LINK</code> pour 1 DAI, au-dessus du seuil
           de <code>0.3 LINK</code>. Les vérifications n’ont signé ni diffusé
@@ -178,10 +178,27 @@
           <li><a href="AUDIT_SCOPE.md">Périmètre, hypothèses et commandes reproductibles</a></li>
         </ul>
         <p>
-          La revue n’a pas exécuté d’analyseur spécialisé Solidity, de fuzzing,
-          de preuve formelle ou d’audit indépendant. Les tests passants ne
-          couvrent pas l’ensemble des propriétés de sécurité.
+          Aucun auditeur tiers n’a reçu le code ni produit de rapport. Aucun
+          analyseur spécialisé Solidity, fuzzing ou preuve formelle n’a été
+          exécuté. Les scanners généraux ci-dessous et les tests passants ne
+          remplacent pas l’audit indépendant requis avant tout usage réel.
         </p>
+        <ul>
+          <li><strong>SAST :</strong> 0 constat.</li>
+          <li><strong>HoundDog :</strong> 0 constat.</li>
+          <li>
+            <strong>Audit de dépendances :</strong> 2 alertes élevées et 2
+            modérées dans les dépendances de développement de
+            <code>@workspace/api-spec</code> : <code>brace-expansion@5.0.9</code>
+            et <code>fast-uri@3.1.7</code>. Elles ne sont pas des dépendances du
+            contrat Solidity ni de son bytecode. Aucune mise à niveau n’a été
+            appliquée dans le cadre de cette revue.
+          </li>
+          <li>
+            <strong>Actionlint :</strong> non exécuté localement, car le binaire
+            n’est pas installé; les tests de configuration du workflow passent.
+          </li>
+        </ul>
       </section>
 
       <section>
@@ -198,7 +215,7 @@
           </p>
           <p>
             Le test live et la régression historique passent ensemble dans la
-            suite d’intégration. Au bloc <code>11829996</code>, le quote observé
+            suite d’intégration. Au bloc <code>11830787</code>, le quote observé
             est <code>0.387834796591938661 LINK</code> par DAI pour un seuil de
             <code>0.3 LINK</code>. Ce résultat est une observation ponctuelle,
             pas une garantie de liquidité ni de prix futurs.
@@ -309,7 +326,7 @@
               <td>Fork au bloc épinglé et lecture seule du réseau courant; aucune clé ni transaction diffusée.</td>
             </tr>
             <tr>
-              <td>Mesure live au bloc 11829996</td>
+              <td>Mesure live au bloc 11830787</td>
               <td><span class="badge green">Contrôle passé</span></td>
               <td>Liquidité active 4092621011472362846694; quote 0.387834796591938661 LINK/DAI; seuil 0.3.</td>
             </tr>
@@ -325,8 +342,28 @@
             </tr>
             <tr>
               <td>Tests de fraîcheur et de livraison des alertes</td>
-              <td><span class="badge green">16 réussis</span></td>
+              <td><span class="badge green">17 réussis</span></td>
               <td>Mesures obsolètes, échecs, redirections, erreurs réseau et confidentialité des webhooks.</td>
+            </tr>
+            <tr>
+              <td>Scans SAST et HoundDog</td>
+              <td><span class="badge green">0 constat</span></td>
+              <td>Scans généraux du dépôt; ils ne remplacent pas une analyse spécialisée Solidity.</td>
+            </tr>
+            <tr>
+              <td>Audit des dépendances du dépôt</td>
+              <td><span class="badge">2 élevées, 2 modérées</span></td>
+              <td>Dépendances de développement sous <code>@workspace/api-spec</code>, hors bytecode du contrat; correctifs disponibles mais non appliqués ici.</td>
+            </tr>
+            <tr>
+              <td>Audit indépendant par un spécialiste Solidity</td>
+              <td><span class="badge">Non réalisé</span></td>
+              <td>Aucun rapport indépendant n’a été rendu pour cette révision.</td>
+            </tr>
+            <tr>
+              <td>Validation locale avec Actionlint</td>
+              <td><span class="badge">Non exécutée</span></td>
+              <td>Le binaire est absent localement; la suite de tests du workflow passe.</td>
             </tr>
           </tbody>
         </table>
@@ -367,9 +404,9 @@
           résolu et le contrôle actuel du pool/quoter passe. Les tests du contrat,
           les contrôles de déploiement, le monitoring et les alertes sont verts
           sur cette révision. Aucun déploiement n’a été effectué pendant cette
-          vérification. Le projet est prêt à être remis à un auditeur indépendant;
-          il n’est pas pour autant audité, certifié ou autorisé pour des fonds
-          réels.
+          vérification. Le dépôt est prêt à être remis à un auditeur indépendant,
+          mais cet audit n’a pas encore eu lieu. Le contrat reste non audité,
+          non certifié et interdit pour des fonds réels.
         </p>
       </section>
 

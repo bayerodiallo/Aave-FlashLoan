@@ -13,19 +13,27 @@ remains blocked until an independent audit and remediation review are complete.
 ## Current verification snapshot
 
 Verified on 2026-10-02 against commit
-`e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`:
+`a150ad12a73a903708cb61abc2a101f209a33329`:
 
 - 8 offline Solidity unit tests passed.
 - 5 Sepolia integration tests passed, including the pinned historical Aave /
   SwapRouter02 regression and the current-block liquidity/quote check.
-- The current-block read-only check observed block `11829996`, active liquidity
+- The current-block read-only check observed block `11830787`, active liquidity
   `4092621011472362846694`, and `0.387834796591938661 LINK` for 1 DAI, above
   the configured `0.3 LINK` minimum.
 - 25 deployment-guard tests passed.
-- 31 Python monitoring and alert tests passed (6 history/recording, 9 workflow,
-  16 alert tests).
+- 32 Python monitoring and alert tests passed (6 history/recording, 9 workflow,
+  17 alert tests).
 - Bash syntax checks passed. No key was read and no transaction was signed or
   broadcast during these checks.
+- Repository-wide automated scans reported 0 SAST findings and 0 HoundDog
+  findings. The dependency audit reported 2 high and 2 moderate advisories in
+  dev-only dependencies of `@workspace/api-spec` (`brace-expansion@5.0.9` and
+  `fast-uri@3.1.7`); these are not dependencies of the Solidity contract.
+- The local `actionlint` binary is not installed, so the workflow validator
+  itself was not run locally. Its workflow-test suite passed.
+- No independent specialist audit, Solidity-specific analyzer, fuzz campaign,
+  or formal verification was completed. This handoff remains unaudited.
 
 The earlier live-check failure was traced to a custom Foundry console call
 after reading pool liquidity. Metrics now use named Foundry log events; the
