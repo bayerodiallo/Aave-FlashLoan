@@ -19,6 +19,7 @@ from team_alert import (
     assess_alert_transition,
     assess_history_freshness,
     build_failure_payload,
+    build_missing_heartbeat_payload,
     build_recovery_payload,
     build_stale_payload,
     build_test_payload,
@@ -95,6 +96,86 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 self.assertIn("scheduled workflow", message)
                 self.assertIn(RUN_URL, message)
                 self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+    def test_missing_heartbeat_payloads_link_to_the_affected_workflow(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        for provider, message_key in (
+            ("slack", "text"),
+            ("discord", "content"),
+            ("teams", "text"),
+        ):
+            with self.subTest(provider=provider):
+                payload = build_missing_heartbeat_payload(
+                    provider,
+                    "2026-10-02T00:00:00Z",
+                    "9.25",
+                    "8",
+                    workflow_url,
+                )
+                message = payload[message_key]
+                self.assertIn("scheduled monitor heartbeat is missing", message)
+                self.assertIn("2026-10-02T00:00:00Z", message)
+                self.assertIn("9.25 hours ago", message)
+                self.assertIn("limit 8 hours", message)
+                self.assertIn("starting or succeeding", message)
+                self.assertIn(workflow_url, message)
+                self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+        missing_history = build_missing_heartbeat_payload(
+            "slack", "", "unknown", "8", workflow_url
+        )
+        self.assertIn(
+            "No successful scheduled run has been recorded.",
+            missing_history["text"],
+        )
+        self.assertIn(workflow_url, missing_history["text"])
+
+    def test_missing_heartbeat_cli_writes_an_actionable_payload(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "payload.json"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                    "LAST_SUCCESSFUL_RUN_AT": "",
+                    "SUCCESSFUL_RUN_AGE_HOURS": "unknown",
+                    "SEPOLIA_MONITOR_MAX_AGE_HOURS": "8",
+                    "MONITORED_WORKFLOW_URL": workflow_url,
+                }
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "missing-heartbeat",
+                    "--output",
+                    str(output_path),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_json = output_path.read_text(encoding="utf-8")
+            payload = json.loads(payload_json)
+            self.assertIn("No successful scheduled run", payload["text"])
+            self.assertIn(
+                "Check why scheduled runs are not starting",
+                payload["text"],
+            )
+            self.assertIn(workflow_url, payload["text"])
+            self.assertNotIn(WEBHOOK_URL, payload_json)
 
     def test_recovery_payloads_identify_the_fresh_measurement(self):
         for provider, message_key in (

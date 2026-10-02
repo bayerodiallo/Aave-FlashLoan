@@ -287,6 +287,54 @@ def build_stale_payload(
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
+def build_missing_heartbeat_payload(
+    provider,
+    last_successful_run_at,
+    age_hours,
+    max_age_hours,
+    workflow_url,
+):
+    if last_successful_run_at:
+        heartbeat_status = (
+            f"The last successful scheduled run was {last_successful_run_at} "
+            f"({age_hours} hours ago; limit {max_age_hours} hours)."
+        )
+    else:
+        heartbeat_status = "No successful scheduled run has been recorded."
+
+    text = (
+        "Sepolia scheduled monitor heartbeat is missing. "
+        f"{heartbeat_status} Check why scheduled runs are not starting or "
+        f"succeeding. Open the affected workflow: {workflow_url}"
+    )
+    if provider == "slack":
+        return {"text": text}
+    if provider == "discord":
+        return {"content": text}
+    if provider == "teams":
+        if last_successful_run_at:
+            teams_status = (
+                f"The last successful scheduled run was "
+                f"{html.escape(last_successful_run_at)} "
+                f"({html.escape(age_hours)} hours ago; limit "
+                f"{html.escape(max_age_hours)} hours)."
+            )
+        else:
+            teams_status = "No successful scheduled run has been recorded."
+        teams_text = (
+            "Sepolia scheduled monitor heartbeat is missing. "
+            f"{teams_status} Check why scheduled runs are not starting or "
+            f"succeeding. [Open the affected workflow]"
+            f"({html.escape(workflow_url, quote=True)})."
+        )
+        return _teams_card(
+            "Sepolia scheduled monitor heartbeat missing",
+            teams_text,
+            "EAAA08",
+        )
+    raise AlertConfigurationError(PROVIDER_ERROR)
+
+
 def build_recovery_payload(provider, measurement_at, run_url):
     text = (
         "Sepolia liquidity monitoring has recovered: a fresh measurement was "
@@ -343,7 +391,14 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(
         "--kind",
-        choices=("failure", "test", "stale", "recovery", "freshness"),
+        choices=(
+            "failure",
+            "test",
+            "stale",
+            "recovery",
+            "freshness",
+            "missing-heartbeat",
+        ),
     )
     mode.add_argument("--send", action="store_true")
     parser.add_argument("--output")
@@ -435,6 +490,14 @@ def main():
                 provider,
                 os.environ["LAST_MEASUREMENT_AT"],
                 os.environ["WORKFLOW_RUN_URL"],
+            )
+        elif args.kind == "missing-heartbeat":
+            payload = build_missing_heartbeat_payload(
+                provider,
+                os.environ["LAST_SUCCESSFUL_RUN_AT"],
+                os.environ["SUCCESSFUL_RUN_AGE_HOURS"],
+                os.environ["SEPOLIA_MONITOR_MAX_AGE_HOURS"],
+                os.environ["MONITORED_WORKFLOW_URL"],
             )
         else:
             age_hours = os.environ["MEASUREMENT_AGE_HOURS"]

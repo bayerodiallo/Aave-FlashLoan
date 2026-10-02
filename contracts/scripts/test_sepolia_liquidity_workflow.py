@@ -17,6 +17,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = (
     REPOSITORY_ROOT / ".github" / "workflows" / "check-sepolia-liquidity.yml"
 )
+WATCHDOG_WORKFLOW_PATH = (
+    REPOSITORY_ROOT / ".github" / "workflows" / "watch-sepolia-monitor.yml"
+)
 HISTORY_FIELDS = [
     "recorded_at_utc",
     "run_id",
@@ -197,6 +200,29 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         cls.stale_condition = job_condition(cls.stale_job)
         cls.recovered_condition = job_condition(cls.recovered_job)
         cls.test_condition = job_condition(cls.test_job)
+
+    def test_independent_watchdog_checks_recent_success_and_alerts_with_workflow_link(
+        self,
+    ):
+        watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        self.assertIn('cron: "17 * * * *"', watchdog)
+        self.assertNotIn('cron: "17 * * * *"', self.workflow)
+        self.assertIn('cron: "0 */6 * * *"', self.workflow)
+        self.assertIn("actions: read", watchdog)
+        self.assertIn("event=schedule", watchdog)
+        self.assertIn("status=success", watchdog)
+        self.assertIn("branch=main", watchdog)
+        self.assertIn("per_page=1", watchdog)
+        self.assertIn('MAX_AGE_HOURS: "8"', watchdog)
+        self.assertIn("workflow_runs[0].updated_at", watchdog)
+        self.assertIn("steps.heartbeat.outputs.missing == 'true'", watchdog)
+        self.assertIn("--kind missing-heartbeat", watchdog)
+        self.assertIn("--send", watchdog)
+        self.assertIn(
+            "/actions/workflows/check-sepolia-liquidity.yml",
+            watchdog,
+        )
 
     def run_history_workflow(self, script, environment, project_dir):
         return subprocess.run(
