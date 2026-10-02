@@ -92,9 +92,11 @@ run_deploy_case() {
   local post_deploy_chain_id="${8:-$chain_id}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
+  : > "$case_dir/summary.md"
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
+    GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     TEST_CALL_LOG="$case_dir/calls.log" \
     TEST_FORGE_CREATE_ARGS_LOG="$case_dir/forge-create-args.log" \
     TEST_CHAIN_ID="$chain_id" \
@@ -120,6 +122,35 @@ assert_no_create() {
   if grep -Fq 'forge create' "$LAST_CASE_DIR/calls.log"; then
     echo "FAIL: forge create ran during $1" >&2
     cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+}
+
+assert_no_summary() {
+  if [[ -s "$LAST_CASE_DIR/summary.md" ]]; then
+    echo "FAIL: a deployment summary was written during $1" >&2
+    cat "$LAST_CASE_DIR/summary.md" >&2
+    exit 1
+  fi
+}
+
+assert_verified_summary() {
+  local summary_file="$LAST_CASE_DIR/summary.md"
+
+  for expected in \
+    '## Sepolia deployment verified' \
+    '**Chain ID:** `11155111`' \
+    "**Contract address:** \`$EXPECTED_DEPLOYED_ADDRESS\`" \
+    "**Transaction:** [\`$EXPECTED_TRANSACTION_HASH\`](https://sepolia.etherscan.io/tx/$EXPECTED_TRANSACTION_HASH)"; do
+    if ! grep -Fq -- "$expected" "$summary_file"; then
+      echo "FAIL: the verified deployment summary is missing: $expected" >&2
+      cat "$summary_file" >&2
+      exit 1
+    fi
+  done
+
+  if grep -Fq "$TEST_PRIVATE_KEY" "$summary_file"; then
+    echo "FAIL: the signing key was written to the deployment summary" >&2
     exit 1
   fi
 }
@@ -220,6 +251,7 @@ assert_ordered_calls \
   'cast receipt' \
   'cast code'
 assert_forge_create_args
+assert_verified_summary
 if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: successful deployment verification was not reported" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
@@ -238,6 +270,7 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
+assert_no_summary "a missing receipt"
 if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   echo "FAIL: runtime code was checked without a receipt" >&2
   exit 1
@@ -251,6 +284,7 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
+assert_no_summary "a failed receipt"
 if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   echo "FAIL: runtime code was checked for a reverted deployment" >&2
   exit 1
@@ -264,6 +298,7 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
+assert_no_summary "missing runtime code"
 echo "PASS: missing runtime code fails verification"
 
 run_deploy_case wrong-post-deploy-chain 11155111 "$EXPECTED_SIGNER" 0 success 0x1 0x6000 1
@@ -273,6 +308,7 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
+assert_no_summary "a non-Sepolia post-deployment chain"
 if grep -Fq 'cast receipt' "$LAST_CASE_DIR/calls.log"; then
   echo "FAIL: receipt was checked after the RPC chain changed" >&2
   exit 1

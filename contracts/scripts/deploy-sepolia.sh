@@ -113,4 +113,14 @@ if [[ ! "$RUNTIME_CODE" =~ ^0x[[:xdigit:]]+$ ]] ||
   exit 1
 fi
 
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  {
+    echo "## Sepolia deployment verified"
+    echo
+    echo "- **Chain ID:** \`11155111\`"
+    echo "- **Contract address:** \`$RECEIPT_ADDRESS\`"
+    echo "- **Transaction:** [\`$TRANSACTION_HASH\`](https://sepolia.etherscan.io/tx/$TRANSACTION_HASH)"
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+
 echo "Deployment confirmed on Sepolia: $RECEIPT_ADDRESS (transaction $TRANSACTION_HASH)."
