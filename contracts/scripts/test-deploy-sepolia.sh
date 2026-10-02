@@ -106,7 +106,7 @@ run_deploy_case() {
   local receipt_status="${6:-0x1}"
   local runtime_code="${7:-0x6000}"
   local post_deploy_chain_id="${8:-$chain_id}"
-  local receipt_address="${9:-$EXPECTED_DEPLOYED_ADDRESS}"
+  local receipt_address="${9-$EXPECTED_DEPLOYED_ADDRESS}"
   local forge_create_status="${10:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
@@ -378,6 +378,37 @@ if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   exit 1
 fi
 echo "PASS: a mismatched receipt address fails before runtime code is checked"
+
+run_deploy_case empty-receipt-address 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 ""
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'the receipt contract address did not match the deployed address' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a receipt with an empty contract address was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a receipt with an empty contract address"
+if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked for a receipt with an empty contract address" >&2
+  exit 1
+fi
+echo "PASS: an empty receipt address fails before runtime code is checked"
+
+MALFORMED_RECEIPT_ADDRESS="not-an-address"
+run_deploy_case malformed-receipt-address 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$MALFORMED_RECEIPT_ADDRESS"
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'the receipt contract address did not match the deployed address' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a receipt with a malformed contract address was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a receipt with a malformed contract address"
+if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked for a receipt with a malformed contract address" >&2
+  exit 1
+fi
+echo "PASS: a malformed receipt address fails before runtime code is checked"
 
 run_deploy_case missing-runtime-code 11155111 "$EXPECTED_SIGNER" 0 success 0x1 0x
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
