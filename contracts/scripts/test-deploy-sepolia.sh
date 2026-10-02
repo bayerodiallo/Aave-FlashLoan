@@ -19,6 +19,10 @@ case "${1-}" in
     if [[ "$(grep -c '^cast chain-id' "$TEST_CALL_LOG")" -gt 1 ]]; then
       printf '%s\n' "$TEST_POST_DEPLOY_CHAIN_ID"
     else
+      if [[ "$TEST_CHAIN_ID_STATUS" -ne 0 ]]; then
+        echo "simulated chain-id RPC failure" >&2
+        exit "$TEST_CHAIN_ID_STATUS"
+      fi
       printf '%s\n' "$TEST_CHAIN_ID"
     fi
     ;;
@@ -119,6 +123,7 @@ run_deploy_case() {
   local runtime_code_status="${11:-0}"
   local omit_deployed_address="${12:-0}"
   local omit_transaction_hash="${13:-0}"
+  local chain_id_status="${14:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -131,6 +136,7 @@ run_deploy_case() {
     TEST_CALL_LOG="$case_dir/calls.log" \
     TEST_FORGE_CREATE_ARGS_LOG="$case_dir/forge-create-args.log" \
     TEST_CHAIN_ID="$chain_id" \
+    TEST_CHAIN_ID_STATUS="$chain_id_status" \
     TEST_POST_DEPLOY_CHAIN_ID="$post_deploy_chain_id" \
     TEST_SIGNER="$signer" \
     TEST_FORGE_TEST_STATUS="$forge_test_status" \
@@ -293,6 +299,24 @@ if grep -Fq 'cast wallet address' "$LAST_CASE_DIR/calls.log"; then
 fi
 assert_no_create "wrong-chain check"
 echo "PASS: wrong-chain check stops before signer lookup and forge create"
+
+SIMULATED_CHAIN_ID_FAILURE_STATUS=41
+run_deploy_case failed-chain-id-request 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
+  "$SIMULATED_CHAIN_ID_FAILURE_STATUS"
+if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_CHAIN_ID_FAILURE_STATUS" ]] ||
+  ! grep -Fq 'simulated chain-id RPC failure' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed initial chain-ID request did not preserve its status" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if [[ "$(grep -c '^cast chain-id' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+  grep -Eq '^(cast wallet|forge) ' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: signer lookup or Forge ran after the initial chain-ID request failed" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+echo "PASS: a failed initial chain-ID request stops before signer lookup and Forge"
 
 run_deploy_case wrong-signer 11155111 "0x0000000000000000000000000000000000000001" 0
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]]; then
