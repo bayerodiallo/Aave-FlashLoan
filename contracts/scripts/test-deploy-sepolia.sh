@@ -34,7 +34,7 @@ case "${1-}" in
       exit 1
     fi
     printf '{"status":"%s","contractAddress":"%s"}\n' \
-      "$TEST_RECEIPT_STATUS" "$TEST_DEPLOYED_ADDRESS"
+      "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
     ;;
   code)
     printf '%s\n' "$TEST_RUNTIME_CODE"
@@ -90,6 +90,7 @@ run_deploy_case() {
   local receipt_status="${6:-0x1}"
   local runtime_code="${7:-0x6000}"
   local post_deploy_chain_id="${8:-$chain_id}"
+  local receipt_address="${9:-$EXPECTED_DEPLOYED_ADDRESS}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -105,6 +106,7 @@ run_deploy_case() {
     TEST_FORGE_TEST_STATUS="$forge_test_status" \
     TEST_RECEIPT_RESULT="$receipt_result" \
     TEST_RECEIPT_STATUS="$receipt_status" \
+    TEST_RECEIPT_ADDRESS="$receipt_address" \
     TEST_DEPLOYED_ADDRESS="$EXPECTED_DEPLOYED_ADDRESS" \
     TEST_TRANSACTION_HASH="$EXPECTED_TRANSACTION_HASH" \
     TEST_RUNTIME_CODE="$runtime_code" \
@@ -290,6 +292,22 @@ if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   exit 1
 fi
 echo "PASS: a failed deployment receipt fails verification"
+
+MISMATCHED_RECEIPT_ADDRESS="0xabcdef0123456789abcdef0123456789abcdef01"
+run_deploy_case receipt-address-mismatch 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$MISMATCHED_RECEIPT_ADDRESS"
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'the receipt contract address did not match the deployed address' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a receipt naming a different contract was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a receipt naming a different contract"
+if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: runtime code was checked for a receipt naming a different contract" >&2
+  exit 1
+fi
+echo "PASS: a mismatched receipt address fails before runtime code is checked"
 
 run_deploy_case missing-runtime-code 11155111 "$EXPECTED_SIGNER" 0 success 0x1 0x
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
