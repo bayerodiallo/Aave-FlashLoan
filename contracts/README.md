@@ -3,6 +3,9 @@
 This is an **unaudited testnet prototype**, not production-ready code. Do not
 deploy it with real funds.
 
+See [AUDIT_SCOPE.md](AUDIT_SCOPE.md) for the review scope, trust assumptions,
+security properties, and reproducible test commands.
+
 ## Recommended strategy
 
 The first version increases an **existing Aave V3 position**. The caller must
@@ -184,6 +187,16 @@ broadcast blockchain transactions. If a run reads the block and pool liquidity
 but cannot obtain a quote, it still records the liquidity and marks the quote
 as `unavailable`. If the check fails before reading pool data, its run status is
 still recorded and the unavailable measurements remain blank.
+
+To receive failed-check alerts, configure the repository variable
+`TEAM_ALERT_PROVIDER` as `slack`, `teams`, or `discord`, and the repository
+secret `TEAM_ALERT_WEBHOOK_URL` as the HTTPS webhook URL for the team channel.
+The separate notification job runs only when the check job fails, has no
+repository write permission, and does not use the `sepolia` environment or its
+wallet/deployment secrets. Slack and Discord receive their standard incoming
+webhook payloads; Teams receives a MessageCard payload. Missing or invalid
+notification settings make the notification job fail visibly in GitHub Actions
+rather than silently dropping the alert.
 
 For future testnet deployments, use the repository's **Deploy contracts to
 Sepolia** GitHub Actions workflow or run `contracts/scripts/deploy-sepolia.sh`
