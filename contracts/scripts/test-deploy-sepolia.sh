@@ -102,9 +102,25 @@ for workflow_binding in \
   'id: deploy' \
   'chain_id: ${{ steps.deploy.outputs.chain_id }}' \
   'contract_address: ${{ steps.deploy.outputs.contract_address }}' \
-  'transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}'; do
+  'transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}' \
+  'previous_chain_id: ${{ steps.previous.outputs.chain_id }}' \
+  'previous_contract_address: ${{ steps.previous.outputs.contract_address }}' \
+  'previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}' \
+  'name: verified-sepolia-deployment' \
+  'path: contracts/deployment-record.json' \
+  'actions: read'; do
   if ! grep -Fq -- "$workflow_binding" "$WORKFLOW_FILE"; then
     echo "FAIL: the Sepolia workflow is missing output binding: $workflow_binding" >&2
+    exit 1
+  fi
+done
+for workflow_feature in \
+  'gh run list' \
+  'gh run download' \
+  'SEPOLIA_DEPLOYMENT_RECORD: deployment-record.json' \
+  'if: steps.deploy.outcome == '\''success'\'''; do
+  if ! grep -Fq -- "$workflow_feature" "$WORKFLOW_FILE"; then
+    echo "FAIL: the Sepolia workflow is missing persisted-record behavior: $workflow_feature" >&2
     exit 1
   fi
 done
@@ -128,11 +144,17 @@ run_deploy_case() {
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
   : > "$case_dir/outputs.txt"
+  printf '{"schema_version":1,"chain_id":"11155111","contract_address":"previous","transaction_hash":"previous","run_id":"old","commit_sha":"old"}\n' \
+    > "$case_dir/deployment-record.json"
+  cp "$case_dir/deployment-record.json" "$case_dir/expected-existing-record.json"
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     GITHUB_OUTPUT="$case_dir/outputs.txt" \
+    GITHUB_RUN_ID=4242 \
+    GITHUB_SHA=abcdef0123456789abcdef0123456789abcdef01 \
+    SEPOLIA_DEPLOYMENT_RECORD="$case_dir/deployment-record.json" \
     TEST_CALL_LOG="$case_dir/calls.log" \
     TEST_FORGE_CREATE_ARGS_LOG="$case_dir/forge-create-args.log" \
     TEST_CHAIN_ID="$chain_id" \
@@ -161,6 +183,12 @@ run_deploy_case() {
   if [[ "$LAST_EXIT_STATUS" -ne 0 && -s "$case_dir/outputs.txt" ]]; then
     echo "FAIL: workflow outputs were written during failed deployment verification: $name" >&2
     cat "$case_dir/outputs.txt" >&2
+    exit 1
+  fi
+  if [[ "$LAST_EXIT_STATUS" -ne 0 ]] &&
+    ! cmp -s "$case_dir/expected-existing-record.json" "$case_dir/deployment-record.json"; then
+    echo "FAIL: a failed deployment verification replaced the previous record: $name" >&2
+    cat "$case_dir/deployment-record.json" >&2
     exit 1
   fi
 }
@@ -245,6 +273,33 @@ assert_verified_outputs() {
 
   if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/outputs.txt"; then
     echo "FAIL: the signing key was written to workflow outputs" >&2
+    exit 1
+  fi
+}
+
+assert_verified_record() {
+  local record="$LAST_CASE_DIR/deployment-record.json"
+
+  if ! jq -e \
+    --arg address "$EXPECTED_DEPLOYED_ADDRESS" \
+    --arg transaction "$EXPECTED_TRANSACTION_HASH" \
+    --arg run_id "4242" \
+    --arg commit_sha "abcdef0123456789abcdef0123456789abcdef01" \
+    '.schema_version == 1 and
+     .chain_id == "11155111" and
+     .contract_address == $address and
+     .transaction_hash == $transaction and
+     .run_id == $run_id and
+     .commit_sha == $commit_sha and
+     (.verified_at | type == "string" and test("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"))' \
+    "$record" > /dev/null; then
+    echo "FAIL: the machine-readable deployment record is missing expected verified details" >&2
+    cat "$record" >&2
+    exit 1
+  fi
+
+  if grep -Fq "$TEST_PRIVATE_KEY" "$record"; then
+    echo "FAIL: the signing key was written to the deployment record" >&2
     exit 1
   fi
 }
@@ -365,6 +420,7 @@ assert_ordered_calls \
 assert_forge_create_args
 assert_verified_summary
 assert_verified_outputs
+assert_verified_record
 if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: successful deployment verification was not reported" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
@@ -375,6 +431,7 @@ if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log"; then
   exit 1
 fi
 echo "PASS: successful deployment requires a confirmed receipt and runtime code"
+echo "PASS: verified deployment metadata is recorded without signing keys"
 
 SIMULATED_CREATE_FAILURE_STATUS=37
 run_deploy_case failed-create 11155111 "$EXPECTED_SIGNER" 0 \

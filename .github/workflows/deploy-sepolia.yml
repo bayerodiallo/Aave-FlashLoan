@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -20,9 +21,65 @@ jobs:
       chain_id: ${{ steps.deploy.outputs.chain_id }}
       contract_address: ${{ steps.deploy.outputs.contract_address }}
       transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}
+      previous_chain_id: ${{ steps.previous.outputs.chain_id }}
+      previous_contract_address: ${{ steps.previous.outputs.contract_address }}
+      previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}
+      previous_run_id: ${{ steps.previous.outputs.run_id }}
+      previous_commit_sha: ${{ steps.previous.outputs.commit_sha }}
     steps:
       - name: Check out the release source
         uses: actions/checkout@v4
+
+      - name: Load the latest verified Sepolia deployment
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous_run_id="$(gh run list \
+            --workflow deploy-sepolia.yml \
+            --branch main \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId // empty')"
+
+          if [[ -z "$previous_run_id" ]]; then
+            echo "No previous successful Sepolia deployment run was found."
+            exit 0
+          fi
+
+          artifact_count="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${previous_run_id}/artifacts" \
+            --jq '[.artifacts[] | select(.name == "verified-sepolia-deployment" and .expired == false)] | length')"
+          if [[ "$artifact_count" == "0" ]]; then
+            echo "The latest successful run has no saved deployment record yet."
+            exit 0
+          fi
+
+          record_dir="$RUNNER_TEMP/previous-sepolia-deployment"
+          mkdir -p "$record_dir"
+          gh run download "$previous_run_id" \
+            --name verified-sepolia-deployment \
+            --dir "$record_dir"
+          record_path="$record_dir/deployment-record.json"
+
+          jq -e --arg run_id "$previous_run_id" '
+            .schema_version == 1 and
+            .chain_id == "11155111" and
+            .run_id == $run_id and
+            (.contract_address | type == "string" and test("^0x[[:xdigit:]]{40}$")) and
+            (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$"))
+          ' "$record_path" > /dev/null
+
+          {
+            printf 'chain_id=%s\n' "$(jq -r '.chain_id' "$record_path")"
+            printf 'contract_address=%s\n' "$(jq -r '.contract_address' "$record_path")"
+            printf 'transaction_hash=%s\n' "$(jq -r '.transaction_hash' "$record_path")"
+            printf 'run_id=%s\n' "$(jq -r '.run_id' "$record_path")"
+            printf 'commit_sha=%s\n' "$(jq -r '.commit_sha // empty' "$record_path")"
+            printf 'record_path=%s\n' "$record_path"
+          } >> "$GITHUB_OUTPUT"
+          echo "Loaded verified deployment metadata from successful run $previous_run_id."
 
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
@@ -39,4 +96,14 @@ jobs:
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
           SEPOLIA_TEST_WALLET_PRIVATE_KEY: ${{ secrets.SEPOLIA_TEST_WALLET_PRIVATE_KEY }}
+          SEPOLIA_DEPLOYMENT_RECORD: deployment-record.json
         run: ./scripts/deploy-sepolia.sh
+
+      - name: Archive verified deployment record
+        if: steps.deploy.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-sepolia-deployment
+          path: contracts/deployment-record.json
+          if-no-files-found: error
+          retention-days: 90

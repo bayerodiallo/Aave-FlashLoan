@@ -113,6 +113,44 @@ if [[ ! "$RUNTIME_CODE" =~ ^0x[[:xdigit:]]+$ ]] ||
   exit 1
 fi
 
+if [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
+  RUN_ID="${GITHUB_RUN_ID:-}"
+  COMMIT_SHA="${GITHUB_SHA:-}"
+  if [[ -z "$RUN_ID" && -z "$COMMIT_SHA" ]]; then
+    echo "Deployment verification succeeded, but no run ID or commit SHA was available to tag the record." >&2
+    exit 1
+  fi
+
+  RECORD_DIR="$(dirname -- "$SEPOLIA_DEPLOYMENT_RECORD")"
+  mkdir -p -- "$RECORD_DIR"
+  RECORD_TMP="$(mktemp "${SEPOLIA_DEPLOYMENT_RECORD}.tmp.XXXXXX")"
+  if ! jq -n \
+    --arg chain_id "$POST_DEPLOY_CHAIN_ID" \
+    --arg contract_address "$RECEIPT_ADDRESS" \
+    --arg transaction_hash "$TRANSACTION_HASH" \
+    --arg run_id "$RUN_ID" \
+    --arg commit_sha "$COMMIT_SHA" \
+    --arg verified_at "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
+    '{
+      schema_version: 1,
+      chain_id: $chain_id,
+      contract_address: $contract_address,
+      transaction_hash: $transaction_hash,
+      run_id: (if $run_id == "" then null else $run_id end),
+      commit_sha: (if $commit_sha == "" then null else $commit_sha end),
+      verified_at: $verified_at
+    }' > "$RECORD_TMP"; then
+    rm -f -- "$RECORD_TMP"
+    echo "Deployment verification succeeded, but the deployment record could not be created." >&2
+    exit 1
+  fi
+  if ! mv -- "$RECORD_TMP" "$SEPOLIA_DEPLOYMENT_RECORD"; then
+    rm -f -- "$RECORD_TMP"
+    echo "Deployment verification succeeded, but the deployment record could not be saved." >&2
+    exit 1
+  fi
+fi
+
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
     printf 'chain_id=%s\n' "$POST_DEPLOY_CHAIN_ID"
