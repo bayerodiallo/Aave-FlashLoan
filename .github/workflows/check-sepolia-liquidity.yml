@@ -4,17 +4,23 @@ on:
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Send a labeled test alert without running the Sepolia check."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: check-sepolia-liquidity
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.test_alert == true && 'check-sepolia-liquidity-test-alert' || 'check-sepolia-liquidity' }}
   cancel-in-progress: true
 
 jobs:
   check:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.test_alert != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: sepolia
@@ -141,9 +147,89 @@ jobs:
           curl \
             --fail \
             --silent \
-            --show-error \
             --max-time 20 \
             --header 'Content-Type: application/json' \
             --data-binary "@$RUNNER_TEMP/sepolia-failure-alert.json" \
             "$TEAM_ALERT_WEBHOOK_URL" \
-            --output /dev/null
+            --output /dev/null || {
+              echo "Failed to deliver the failure alert; webhook details were withheld."
+              exit 1
+            }
+
+  notify-test:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_alert == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Prepare the labeled team-channel test alert
+        env:
+          TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from urllib.parse import urlparse
+
+          provider = os.environ.get("TEAM_ALERT_PROVIDER", "").strip().lower()
+          if provider not in {"slack", "teams", "discord"}:
+              raise SystemExit(
+                  "Set the repository variable TEAM_ALERT_PROVIDER to slack, teams, or discord."
+              )
+
+          webhook_url = os.environ.get("TEAM_ALERT_WEBHOOK_URL", "").strip()
+          parsed_url = urlparse(webhook_url)
+          if parsed_url.scheme != "https" or not parsed_url.netloc:
+              raise SystemExit(
+                  "Set the repository secret TEAM_ALERT_WEBHOOK_URL to the HTTPS webhook for the team channel."
+              )
+
+          run_url = os.environ["WORKFLOW_RUN_URL"]
+          text = (
+              "TEST ALERT — Sepolia liquidity monitor channel delivery check. "
+              f"No Sepolia check was run. Run: {run_url}"
+          )
+
+          if provider == "slack":
+              payload = {"text": text}
+          elif provider == "discord":
+              payload = {"content": text}
+          else:
+              payload = {
+                  "@type": "MessageCard",
+                  "@context": "http://schema.org/extensions",
+                  "summary": "TEST ALERT — Sepolia liquidity monitor",
+                  "themeColor": "0078D4",
+                  "title": "TEST ALERT — Sepolia liquidity monitor",
+                  "text": (
+                      "TEST ALERT — This is a test of team-channel delivery. "
+                      "No Sepolia check was run. "
+                      f"[Open the workflow run]({run_url})."
+                  ),
+              }
+
+          output_path = os.path.join(
+              os.environ["RUNNER_TEMP"], "sepolia-test-alert.json"
+          )
+          with open(output_path, "w", encoding="utf-8") as payload_file:
+              json.dump(payload, payload_file)
+          PY
+
+      - name: Send test notification to the team channel
+        env:
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+        run: |
+          curl \
+            --fail \
+            --silent \
+            --max-time 20 \
+            --header 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/sepolia-test-alert.json" \
+            "$TEAM_ALERT_WEBHOOK_URL" \
+            --output /dev/null || {
+              echo "Failed to deliver the test alert; webhook details were withheld."
+              exit 1
+            }

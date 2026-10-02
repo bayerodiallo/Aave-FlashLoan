@@ -198,6 +198,14 @@ webhook payloads; Teams receives a MessageCard payload. Missing or invalid
 notification settings make the notification job fail visibly in GitHub Actions
 rather than silently dropping the alert.
 
+To verify channel delivery without waiting for a failed check, open the
+**Monitor Sepolia DAI-LINK liquidity** workflow on the `main` branch, choose
+**Run workflow**, and enable **Send a labeled test alert without running the
+Sepolia check**. This sends a clearly labeled test message to the configured
+channel and skips the Sepolia check entirely; it does not update the liquidity
+CSV. Scheduled runs and successful checks do not send alerts. The test and
+failure notification jobs suppress webhook request details in their logs.
+
 For future testnet deployments, use the repository's **Deploy contracts to
 Sepolia** GitHub Actions workflow or run `contracts/scripts/deploy-sepolia.sh`
 locally. Do not invoke `forge create` directly. The workflow is manual, only
