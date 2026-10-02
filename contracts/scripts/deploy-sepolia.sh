@@ -113,6 +113,14 @@ if [[ ! "$RUNTIME_CODE" =~ ^0x[[:xdigit:]]+$ ]] ||
   exit 1
 fi
 
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  {
+    printf 'chain_id=%s\n' "$POST_DEPLOY_CHAIN_ID"
+    printf 'contract_address=%s\n' "$RECEIPT_ADDRESS"
+    printf 'transaction_hash=%s\n' "$TRANSACTION_HASH"
+  } >> "$GITHUB_OUTPUT"
+fi
+
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
     echo "## Sepolia deployment verified"

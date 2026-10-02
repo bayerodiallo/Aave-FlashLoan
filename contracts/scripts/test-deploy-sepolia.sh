@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="$SCRIPT_DIR/deploy-sepolia.sh"
+WORKFLOW_FILE="$SCRIPT_DIR/../../.github/workflows/deploy-sepolia.yml"
 TEMP_DIR="$(mktemp -d)"
 STUB_BIN="$TEMP_DIR/bin"
 mkdir -p "$STUB_BIN"
@@ -85,6 +86,17 @@ EXPECTED_SWAP_ROUTER_02="0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
 LAST_CASE_DIR=""
 LAST_EXIT_STATUS=0
 
+for workflow_binding in \
+  'id: deploy' \
+  'chain_id: ${{ steps.deploy.outputs.chain_id }}' \
+  'contract_address: ${{ steps.deploy.outputs.contract_address }}' \
+  'transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}'; do
+  if ! grep -Fq -- "$workflow_binding" "$WORKFLOW_FILE"; then
+    echo "FAIL: the Sepolia workflow is missing output binding: $workflow_binding" >&2
+    exit 1
+  fi
+done
+
 run_deploy_case() {
   local name="$1"
   local chain_id="$2"
@@ -99,10 +111,12 @@ run_deploy_case() {
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
+  : > "$case_dir/outputs.txt"
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
+    GITHUB_OUTPUT="$case_dir/outputs.txt" \
     TEST_CALL_LOG="$case_dir/calls.log" \
     TEST_FORGE_CREATE_ARGS_LOG="$case_dir/forge-create-args.log" \
     TEST_CHAIN_ID="$chain_id" \
@@ -124,6 +138,11 @@ run_deploy_case() {
   fi
 
   LAST_CASE_DIR="$case_dir"
+  if [[ "$LAST_EXIT_STATUS" -ne 0 && -s "$case_dir/outputs.txt" ]]; then
+    echo "FAIL: workflow outputs were written during failed deployment verification: $name" >&2
+    cat "$case_dir/outputs.txt" >&2
+    exit 1
+  fi
 }
 
 assert_no_create() {
@@ -159,6 +178,22 @@ assert_verified_summary() {
 
   if grep -Fq "$TEST_PRIVATE_KEY" "$summary_file"; then
     echo "FAIL: the signing key was written to the deployment summary" >&2
+    exit 1
+  fi
+}
+
+assert_verified_outputs() {
+  local expected_outputs="$LAST_CASE_DIR/expected-outputs.txt"
+
+  printf 'chain_id=11155111\ncontract_address=%s\ntransaction_hash=%s\n' \
+    "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" > "$expected_outputs"
+  if ! diff -u "$expected_outputs" "$LAST_CASE_DIR/outputs.txt"; then
+    echo "FAIL: workflow outputs did not contain the verified Sepolia deployment details" >&2
+    exit 1
+  fi
+
+  if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/outputs.txt"; then
+    echo "FAIL: the signing key was written to workflow outputs" >&2
     exit 1
   fi
 }
@@ -260,6 +295,7 @@ assert_ordered_calls \
   'cast code'
 assert_forge_create_args
 assert_verified_summary
+assert_verified_outputs
 if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: successful deployment verification was not reported" >&2
   cat "$LAST_CASE_DIR/output.log" >&2

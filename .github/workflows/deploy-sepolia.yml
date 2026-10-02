@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: sepolia
+    outputs:
+      chain_id: ${{ steps.deploy.outputs.chain_id }}
+      contract_address: ${{ steps.deploy.outputs.contract_address }}
+      transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}
     steps:
       - name: Check out the release source
         uses: actions/checkout@v4
@@ -30,6 +34,7 @@ jobs:
         run: bash ./scripts/test-deploy-sepolia.sh
 
       - name: Run preflight, deploy, and verify the Sepolia deployment
+        id: deploy
         working-directory: contracts
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
