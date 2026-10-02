@@ -56,6 +56,8 @@ case "${1-}" in
     exit "$TEST_FORGE_TEST_STATUS"
     ;;
   create)
+    shift
+    printf '%s\n' "$@" > "$TEST_FORGE_CREATE_ARGS_LOG"
     printf 'Deployer: %s\n' "$TEST_SIGNER"
     printf 'Deployed to: %s\n' "$TEST_DEPLOYED_ADDRESS"
     printf 'Transaction hash: %s\n' "$TEST_TRANSACTION_HASH"
@@ -72,6 +74,10 @@ chmod +x "$STUB_BIN/cast" "$STUB_BIN/forge"
 EXPECTED_SIGNER="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
 EXPECTED_DEPLOYED_ADDRESS="0x0123456789abcdef0123456789abcdef01234567"
 EXPECTED_TRANSACTION_HASH="0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+EXPECTED_SEPOLIA_RPC_URL="https://rpc.invalid"
+TEST_PRIVATE_KEY="test-only-placeholder-private-key"
+EXPECTED_POOL="0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951"
+EXPECTED_SWAP_ROUTER_02="0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
 LAST_CASE_DIR=""
 LAST_EXIT_STATUS=0
 
@@ -87,9 +93,10 @@ run_deploy_case() {
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
 
-  if SEPOLIA_RPC_URL="https://rpc.invalid" \
-    SEPOLIA_TEST_WALLET_PRIVATE_KEY="not-a-real-private-key" \
+  if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
+    SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
     TEST_CALL_LOG="$case_dir/calls.log" \
+    TEST_FORGE_CREATE_ARGS_LOG="$case_dir/forge-create-args.log" \
     TEST_CHAIN_ID="$chain_id" \
     TEST_POST_DEPLOY_CHAIN_ID="$post_deploy_chain_id" \
     TEST_SIGNER="$signer" \
@@ -131,6 +138,24 @@ assert_ordered_calls() {
     fi
     previous_line="$line"
   done
+}
+
+assert_forge_create_args() {
+  local expected_args=(
+    --rpc-url "$EXPECTED_SEPOLIA_RPC_URL"
+    --private-key "$TEST_PRIVATE_KEY"
+    --broadcast
+    --color never
+    --constructor-args "$EXPECTED_POOL" "$EXPECTED_SWAP_ROUTER_02"
+    AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan
+  )
+  local expected_args_file="$LAST_CASE_DIR/expected-forge-create-args.log"
+
+  printf '%s\n' "${expected_args[@]}" > "$expected_args_file"
+  if ! diff -u "$expected_args_file" "$LAST_CASE_DIR/forge-create-args.log"; then
+    echo "FAIL: forge create did not target the expected Sepolia contract and constructor addresses" >&2
+    exit 1
+  fi
 }
 
 run_deploy_case wrong-chain 1 "$EXPECTED_SIGNER" 0
@@ -194,12 +219,13 @@ assert_ordered_calls \
   'cast chain-id' \
   'cast receipt' \
   'cast code'
+assert_forge_create_args
 if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: successful deployment verification was not reported" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
-if grep -Fq 'not-a-real-private-key' "$LAST_CASE_DIR/output.log"; then
+if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: the signing key was printed in deployment output" >&2
   exit 1
 fi
