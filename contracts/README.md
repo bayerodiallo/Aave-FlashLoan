@@ -205,6 +205,9 @@ Sepolia check**. This sends a clearly labeled test message to the configured
 channel and skips the Sepolia check entirely; it does not update the liquidity
 CSV. Scheduled runs and successful checks do not send alerts. The test and
 failure notification jobs suppress webhook request details in their logs.
+The GitHub Actions regression suite checks these event conditions and confirms
+that a manual test alert cannot run the Sepolia check or update its CSV. Run the
+same tests locally with `cd contracts && python3 -m unittest discover -s scripts -p 'test_*.py'`.
 
 For future testnet deployments, use the repository's **Deploy contracts to
 Sepolia** GitHub Actions workflow or run `contracts/scripts/deploy-sepolia.sh`

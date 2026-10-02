@@ -1,0 +1,181 @@
+import ast
+import re
+import unittest
+from pathlib import Path
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = (
+    REPOSITORY_ROOT / ".github" / "workflows" / "check-sepolia-liquidity.yml"
+)
+
+
+def extract_job(workflow, job_name):
+    match = re.search(
+        rf"(?ms)^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        workflow,
+    )
+    if not match:
+        raise AssertionError(f"Workflow is missing the {job_name!r} job")
+    return match.group(1)
+
+
+def job_condition(job):
+    match = re.search(r"(?m)^    if:\s*(.*?)\s*$", job)
+    if not match:
+        raise AssertionError("Workflow job is missing its event condition")
+
+    condition = match.group(1)
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2].strip()
+    return condition
+
+
+def evaluate_condition(condition, *, event_name, ref, test_alert, check_result):
+    """Evaluate the small GitHub Actions expression subset used by this workflow."""
+    expression = condition.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"\btrue\b", "True", expression)
+    expression = re.sub(r"\bfalse\b", "False", expression)
+    tree = ast.parse(expression, mode="eval")
+    context = {
+        "github": {"event_name": event_name, "ref": ref},
+        "inputs": {"test_alert": test_alert},
+        "needs": {"check": {"result": check_result}},
+    }
+
+    def evaluate(node):
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in context:
+                return context[node.id]
+            raise AssertionError(f"Unsupported condition name: {node.id}")
+        if isinstance(node, ast.Attribute):
+            parent = evaluate(node.value)
+            if not isinstance(parent, dict) or node.attr not in parent:
+                raise AssertionError(f"Unsupported condition attribute: {node.attr}")
+            return parent[node.attr]
+        if isinstance(node, ast.BoolOp):
+            values = [evaluate(value) for value in node.values]
+            if isinstance(node.op, ast.And):
+                return all(values)
+            if isinstance(node.op, ast.Or):
+                return any(values)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left = evaluate(node.left)
+            right = evaluate(node.comparators[0])
+            if isinstance(node.ops[0], ast.Eq):
+                return left == right
+            if isinstance(node.ops[0], ast.NotEq):
+                return left != right
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "always"
+            and not node.args
+            and not node.keywords
+        ):
+            return True
+        raise AssertionError(
+            f"Unsupported syntax in workflow condition: {ast.dump(node)}"
+        )
+
+    return bool(evaluate(tree))
+
+
+class SepoliaLiquidityWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.check_job = extract_job(cls.workflow, "check")
+        cls.failure_job = extract_job(cls.workflow, "notify-failure")
+        cls.test_job = extract_job(cls.workflow, "notify-test")
+        cls.check_condition = job_condition(cls.check_job)
+        cls.failure_condition = job_condition(cls.failure_job)
+        cls.test_condition = job_condition(cls.test_job)
+
+    def evaluate_jobs(
+        self, event_name, *, test_alert=False, check_result="success", ref="refs/heads/main"
+    ):
+        context = {
+            "event_name": event_name,
+            "ref": ref,
+            "test_alert": test_alert,
+            "check_result": check_result,
+        }
+        return {
+            "check": evaluate_condition(self.check_condition, **context),
+            "failure": evaluate_condition(self.failure_condition, **context),
+            "test": evaluate_condition(self.test_condition, **context),
+        }
+
+    def test_scheduled_and_successful_runs_do_not_enter_alert_paths(self):
+        cases = (
+            ("scheduled success", "schedule", False, "success"),
+            ("manual monitor success", "workflow_dispatch", False, "success"),
+        )
+        for name, event_name, test_alert, result in cases:
+            with self.subTest(name=name):
+                jobs = self.evaluate_jobs(
+                    event_name, test_alert=test_alert, check_result=result
+                )
+                self.assertTrue(jobs["check"])
+                self.assertFalse(jobs["failure"])
+                self.assertFalse(jobs["test"])
+
+    def test_manual_test_alert_sends_only_the_labeled_test_message(self):
+        jobs = self.evaluate_jobs(
+            "workflow_dispatch", test_alert=True, check_result="skipped"
+        )
+        self.assertFalse(jobs["check"])
+        self.assertFalse(jobs["failure"])
+        self.assertTrue(jobs["test"])
+
+        for forbidden in (
+            "SEPOLIA_RPC_URL",
+            "forge test",
+            "record-sepolia-liquidity.py",
+            "sepolia-liquidity.csv",
+            "git add",
+            "git commit",
+            "git push",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, self.test_job)
+
+        self.assertIn("--kind test", self.test_job)
+        self.assertIn("Send test notification to the team channel", self.test_job)
+        self.assertIn("--data-binary", self.test_job)
+
+    def test_failed_ordinary_check_enters_only_the_failure_alert_path(self):
+        for event_name in ("schedule", "workflow_dispatch"):
+            with self.subTest(event_name=event_name):
+                jobs = self.evaluate_jobs(
+                    event_name,
+                    test_alert=False,
+                    check_result="failure",
+                )
+                self.assertTrue(jobs["check"])
+                self.assertTrue(jobs["failure"])
+                self.assertFalse(jobs["test"])
+
+        self.assertIn("needs: check", self.failure_job)
+        self.assertIn("--kind failure", self.failure_job)
+        self.assertIn("Send failure notification to the team channel", self.failure_job)
+
+    def test_manual_test_alert_is_limited_to_main(self):
+        jobs = self.evaluate_jobs(
+            "workflow_dispatch",
+            test_alert=True,
+            check_result="skipped",
+            ref="refs/heads/feature",
+        )
+        self.assertFalse(jobs["check"])
+        self.assertFalse(jobs["failure"])
+        self.assertFalse(jobs["test"])
+
+
+if __name__ == "__main__":
+    unittest.main()

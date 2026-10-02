@@ -20,4 +20,4 @@ jobs:
 
       - name: Run offline team alert payload tests
         working-directory: contracts
-        run: python3 -m unittest discover -s scripts -p 'test_team_alert.py'
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
