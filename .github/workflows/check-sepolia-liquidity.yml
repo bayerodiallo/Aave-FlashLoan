@@ -75,8 +75,12 @@ jobs:
     if: ${{ always() && needs.check.result == 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Check out alert payload builder
+        uses: actions/checkout@v4
+
       - name: Prepare the team-channel alert
         env:
           TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
@@ -86,59 +90,7 @@ jobs:
           WORKFLOW_SHA: ${{ github.sha }}
           WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUNNER_TEMP: ${{ runner.temp }}
-        run: |
-          python3 - <<'PY'
-          import html
-          import json
-          import os
-          from urllib.parse import urlparse
-
-          provider = os.environ.get("TEAM_ALERT_PROVIDER", "").strip().lower()
-          if provider not in {"slack", "teams", "discord"}:
-              raise SystemExit(
-                  "Set the repository variable TEAM_ALERT_PROVIDER to slack, teams, or discord."
-              )
-
-          webhook_url = os.environ.get("TEAM_ALERT_WEBHOOK_URL", "").strip()
-          parsed_url = urlparse(webhook_url)
-          if parsed_url.scheme != "https" or not parsed_url.netloc:
-              raise SystemExit(
-                  "Set the repository secret TEAM_ALERT_WEBHOOK_URL to the HTTPS webhook for the team channel."
-              )
-
-          workflow = os.environ["WORKFLOW_NAME"]
-          ref = os.environ["WORKFLOW_REF"]
-          sha = os.environ["WORKFLOW_SHA"][:12]
-          run_url = os.environ["WORKFLOW_RUN_URL"]
-          text = (
-              f"Sepolia liquidity check failed: {workflow} on {ref} "
-              f"(commit {sha}). Run: {run_url}"
-          )
-
-          if provider == "slack":
-              payload = {"text": text}
-          elif provider == "discord":
-              payload = {"content": text}
-          else:
-              payload = {
-                  "@type": "MessageCard",
-                  "@context": "http://schema.org/extensions",
-                  "summary": "Sepolia liquidity check failed",
-                  "themeColor": "D92D20",
-                  "title": "Sepolia liquidity check failed",
-                  "text": (
-                      f"{html.escape(workflow)} failed on {html.escape(ref)} "
-                      f"(commit {html.escape(sha)}). "
-                      f"[Open the run]({html.escape(run_url)})."
-                  ),
-              }
-
-          output_path = os.path.join(
-              os.environ["RUNNER_TEMP"], "sepolia-failure-alert.json"
-          )
-          with open(output_path, "w", encoding="utf-8") as payload_file:
-              json.dump(payload, payload_file)
-          PY
+        run: python3 contracts/scripts/team_alert.py --kind failure --output "$RUNNER_TEMP/sepolia-failure-alert.json"
 
       - name: Send failure notification to the team channel
         env:
@@ -160,63 +112,19 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_alert == true
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Check out alert payload builder
+        uses: actions/checkout@v4
+
       - name: Prepare the labeled team-channel test alert
         env:
           TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
           TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
           WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUNNER_TEMP: ${{ runner.temp }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from urllib.parse import urlparse
-
-          provider = os.environ.get("TEAM_ALERT_PROVIDER", "").strip().lower()
-          if provider not in {"slack", "teams", "discord"}:
-              raise SystemExit(
-                  "Set the repository variable TEAM_ALERT_PROVIDER to slack, teams, or discord."
-              )
-
-          webhook_url = os.environ.get("TEAM_ALERT_WEBHOOK_URL", "").strip()
-          parsed_url = urlparse(webhook_url)
-          if parsed_url.scheme != "https" or not parsed_url.netloc:
-              raise SystemExit(
-                  "Set the repository secret TEAM_ALERT_WEBHOOK_URL to the HTTPS webhook for the team channel."
-              )
-
-          run_url = os.environ["WORKFLOW_RUN_URL"]
-          text = (
-              "TEST ALERT — Sepolia liquidity monitor channel delivery check. "
-              f"No Sepolia check was run. Run: {run_url}"
-          )
-
-          if provider == "slack":
-              payload = {"text": text}
-          elif provider == "discord":
-              payload = {"content": text}
-          else:
-              payload = {
-                  "@type": "MessageCard",
-                  "@context": "http://schema.org/extensions",
-                  "summary": "TEST ALERT — Sepolia liquidity monitor",
-                  "themeColor": "0078D4",
-                  "title": "TEST ALERT — Sepolia liquidity monitor",
-                  "text": (
-                      "TEST ALERT — This is a test of team-channel delivery. "
-                      "No Sepolia check was run. "
-                      f"[Open the workflow run]({run_url})."
-                  ),
-              }
-
-          output_path = os.path.join(
-              os.environ["RUNNER_TEMP"], "sepolia-test-alert.json"
-          )
-          with open(output_path, "w", encoding="utf-8") as payload_file:
-              json.dump(payload, payload_file)
-          PY
+        run: python3 contracts/scripts/team_alert.py --kind test --output "$RUNNER_TEMP/sepolia-test-alert.json"
 
       - name: Send test notification to the team channel
         env:
