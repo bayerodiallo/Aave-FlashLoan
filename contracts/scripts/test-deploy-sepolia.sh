@@ -621,6 +621,27 @@ fi
 assert_no_summary "missing runtime code"
 echo "PASS: missing runtime code fails verification"
 
+run_deploy_case malformed-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0xnot-hex
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'no runtime code exists' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: malformed runtime code was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if ! grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: the malformed runtime-code response was not exercised" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: deployment success was reported after receiving malformed runtime code" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "malformed runtime code"
+echo "PASS: malformed runtime code fails verification without workflow outputs or a success summary"
+
 SIMULATED_RUNTIME_CODE_FAILURE_STATUS=42
 run_deploy_case failed-runtime-code-request 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 \
