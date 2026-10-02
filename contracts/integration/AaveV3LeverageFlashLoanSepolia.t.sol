@@ -81,6 +81,10 @@ interface IUniswapV3QuoterV2Sepolia {
         );
 }
 
+interface IFoundryConsoleSepolia {
+    function log(string calldata message, uint256 value) external view;
+}
+
 /// @notice Historical Sepolia fork regression test for the deployed SwapRouter02.
 /// @dev Forks the block immediately before the documented successful test-wallet
 /// transaction. No private key or broadcast transaction is used.
@@ -88,6 +92,10 @@ contract AaveV3LeverageFlashLoanSepoliaTest {
     VmSepolia private constant vm = VmSepolia(
         address(uint160(uint256(keccak256("hevm cheat code"))))
     );
+    IFoundryConsoleSepolia private constant foundryConsole =
+        IFoundryConsoleSepolia(
+            0x000000000000000000636F6e736F6c652e6c6f67
+        );
 
     uint256 private constant FORK_BLOCK = 11_820_820;
     address private constant TEST_ACCOUNT =
@@ -230,14 +238,24 @@ contract AaveV3LeverageFlashLoanSepoliaTest {
         IUniswapV3PoolSepolia poolContract = IUniswapV3PoolSepolia(pool);
         (uint160 sqrtPriceX96,,,,,,) = poolContract.slot0();
         require(sqrtPriceX96 != 0, "DAI/LINK 500 pool is not initialized");
+        uint128 activeLiquidity = poolContract.liquidity();
+        foundryConsole.log("SEPOLIA_MONITOR_METRIC_BLOCK_NUMBER", block.number);
+        foundryConsole.log(
+            "SEPOLIA_MONITOR_METRIC_ACTIVE_LIQUIDITY",
+            uint256(activeLiquidity)
+        );
         require(
-            poolContract.liquidity() != 0,
+            activeLiquidity != 0,
             "DAI/LINK 500 pool has no liquidity"
         );
 
         (uint256 amountOut,,,) = IUniswapV3QuoterV2Sepolia(
             UNISWAP_V3_QUOTER_V2
         ).quoteExactInput(abi.encodePacked(DAI, POOL_FEE, LINK), LOAN_AMOUNT);
+        foundryConsole.log(
+            "SEPOLIA_MONITOR_METRIC_QUOTE_LINK_WEI",
+            amountOut
+        );
         require(
             amountOut >= MIN_OUTPUT,
             "Current DAI/LINK quote is below minimum"

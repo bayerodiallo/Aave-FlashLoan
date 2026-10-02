@@ -172,7 +172,18 @@ current-block check every six hours and can also be started manually. It checks
 the live pool and quote, needs only the `SEPOLIA_RPC_URL` secret in the `sepolia`
 environment, and never reads the test-wallet key or invokes the deployment
 script. A missing or uninitialized pool, zero active liquidity, or a quote below
-0.3 LINK fails the workflow; GitHub Actions reports the failed run.
+0.3 LINK fails the workflow; GitHub Actions reports the failed run. Each run
+appends its UTC timestamp, check status, block number, LINK received per DAI,
+raw quote, and Uniswap V3 active-liquidity value to
+`monitoring/sepolia-liquidity.csv` at the repository root. The workflow commits
+that history to the branch it monitors, including when the quote is below the
+minimum. Compare the `quote_link_per_dai` and `active_liquidity_raw` columns
+across rows to track changes over time. The monitor only needs GitHub Actions'
+repository-content write permission to save this CSV; it does not sign or
+broadcast blockchain transactions. If a run reads the block and pool liquidity
+but cannot obtain a quote, it still records the liquidity and marks the quote
+as `unavailable`. If the check fails before reading pool data, its run status is
+still recorded and the unavailable measurements remain blank.
 
 For future testnet deployments, use the repository's **Deploy contracts to
 Sepolia** GitHub Actions workflow or run `contracts/scripts/deploy-sepolia.sh`
