@@ -2,10 +2,14 @@
 """Build validated Slack, Discord, and Teams webhook payloads."""
 
 import argparse
+import http.client
 import html
 import json
 import os
+import socket
 import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from urllib.parse import urlparse
 
 
@@ -15,6 +19,9 @@ PROVIDER_ERROR = (
 )
 WEBHOOK_ERROR = (
     "Set the repository secret TEAM_ALERT_WEBHOOK_URL to the HTTPS webhook for the team channel."
+)
+DELIVERY_ERROR = (
+    "Failed to deliver the alert; webhook details were withheld."
 )
 
 
@@ -104,11 +111,60 @@ def build_test_payload(provider, run_url):
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
+def deliver_webhook(webhook_url, payload_path):
+    """Send a prepared alert, reporting failures without exposing endpoint details."""
+    try:
+        with open(payload_path, "rb") as payload_file:
+            payload = payload_file.read()
+        request = Request(
+            webhook_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=20):
+            pass
+    except (
+        HTTPError,
+        URLError,
+        TimeoutError,
+        socket.timeout,
+        http.client.HTTPException,
+        OSError,
+        ValueError,
+    ):
+        print(DELIVERY_ERROR, file=sys.stderr)
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kind", choices=("failure", "test"), required=True)
-    parser.add_argument("--output", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--kind", choices=("failure", "test"))
+    mode.add_argument("--send", action="store_true")
+    parser.add_argument("--output")
+    parser.add_argument("--input")
     args = parser.parse_args()
+
+    if args.send:
+        if not args.input or args.output:
+            parser.error("--send requires --input and cannot be combined with --output")
+        try:
+            validate_configuration(
+                os.environ.get("TEAM_ALERT_PROVIDER"),
+                os.environ.get("TEAM_ALERT_WEBHOOK_URL"),
+            )
+        except AlertConfigurationError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        return 0 if deliver_webhook(
+            os.environ["TEAM_ALERT_WEBHOOK_URL"],
+            args.input,
+        ) else 1
+
+    if not args.output or args.input:
+        parser.error("--kind requires --output and cannot be combined with --input")
 
     try:
         provider = validate_configuration(

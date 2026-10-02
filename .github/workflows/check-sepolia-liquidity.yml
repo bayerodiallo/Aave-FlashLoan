@@ -95,18 +95,7 @@ jobs:
       - name: Send failure notification to the team channel
         env:
           TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
-        run: |
-          curl \
-            --fail \
-            --silent \
-            --max-time 20 \
-            --header 'Content-Type: application/json' \
-            --data-binary "@$RUNNER_TEMP/sepolia-failure-alert.json" \
-            "$TEAM_ALERT_WEBHOOK_URL" \
-            --output /dev/null || {
-              echo "Failed to deliver the failure alert; webhook details were withheld."
-              exit 1
-            }
+        run: python3 contracts/scripts/team_alert.py --send --input "$RUNNER_TEMP/sepolia-failure-alert.json"
 
   notify-test:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_alert == true
@@ -129,15 +118,4 @@ jobs:
       - name: Send test notification to the team channel
         env:
           TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
-        run: |
-          curl \
-            --fail \
-            --silent \
-            --max-time 20 \
-            --header 'Content-Type: application/json' \
-            --data-binary "@$RUNNER_TEMP/sepolia-test-alert.json" \
-            "$TEAM_ALERT_WEBHOOK_URL" \
-            --output /dev/null || {
-              echo "Failed to deliver the test alert; webhook details were withheld."
-              exit 1
-            }
+        run: python3 contracts/scripts/team_alert.py --send --input "$RUNNER_TEMP/sepolia-test-alert.json"

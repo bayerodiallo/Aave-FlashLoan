@@ -4,12 +4,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from team_alert import (
     AlertConfigurationError,
     build_failure_payload,
     build_test_payload,
+    main,
     validate_configuration,
 )
 
@@ -159,6 +164,84 @@ class TeamAlertPayloadTests(unittest.TestCase):
                         result.stdout + result.stderr,
                     )
                     self.assertFalse(output_path.exists())
+
+
+class TeamAlertDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.payload_path = Path(self.temp_dir.name) / "payload.json"
+        self.payload_path.write_text('{"text":"test alert"}', encoding="utf-8")
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def run_send(self):
+        with patch(
+            "sys.argv",
+            ["team_alert.py", "--send", "--input", str(self.payload_path)],
+        ):
+            with patch.dict(
+                os.environ,
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                },
+            ):
+                return main()
+
+    def test_http_error_fails_with_generic_output_and_no_webhook_url(self):
+        http_error = HTTPError(
+            WEBHOOK_URL,
+            503,
+            "Service unavailable",
+            hdrs=None,
+            fp=None,
+        )
+        stderr = StringIO()
+        with patch("team_alert.urlopen", side_effect=http_error):
+            with redirect_stderr(stderr):
+                result = self.run_send()
+
+        self.assertEqual(result, 1)
+        self.assertEqual(stderr.getvalue().strip(), (
+            "Failed to deliver the alert; webhook details were withheld."
+        ))
+        self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+
+    def test_timeout_fails_with_generic_output_and_no_webhook_url(self):
+        stderr = StringIO()
+        with patch(
+            "team_alert.urlopen",
+            side_effect=TimeoutError(f"timed out connecting to {WEBHOOK_URL}"),
+        ):
+            with redirect_stderr(stderr):
+                result = self.run_send()
+
+        self.assertEqual(result, 1)
+        self.assertEqual(stderr.getvalue().strip(), (
+            "Failed to deliver the alert; webhook details were withheld."
+        ))
+        self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+
+    def test_successful_delivery_is_quiet(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        stdout = StringIO()
+        stderr = StringIO()
+        with patch("team_alert.urlopen", return_value=response) as mocked_urlopen:
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                result = self.run_send()
+
+        self.assertEqual(result, 0)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        request = mocked_urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, WEBHOOK_URL)
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.data, b'{"text":"test alert"}')
+        self.assertEqual(mocked_urlopen.call_args.kwargs["timeout"], 20)
+        response.read.assert_not_called()
 
 
 if __name__ == "__main__":

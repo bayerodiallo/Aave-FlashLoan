@@ -147,7 +147,8 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
 
         self.assertIn("--kind test", self.test_job)
         self.assertIn("Send test notification to the team channel", self.test_job)
-        self.assertIn("--data-binary", self.test_job)
+        self.assertIn("--send --input", self.test_job)
+        self.assertNotIn("curl", self.test_job)
 
     def test_failed_ordinary_check_enters_only_the_failure_alert_path(self):
         for event_name in ("schedule", "workflow_dispatch"):
@@ -164,6 +165,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertIn("needs: check", self.failure_job)
         self.assertIn("--kind failure", self.failure_job)
         self.assertIn("Send failure notification to the team channel", self.failure_job)
+        self.assertIn("--send --input", self.failure_job)
 
     def test_failed_check_is_recorded_before_the_workflow_returns_failure(self):
         run_start = self.check_job.index("        run: |")
