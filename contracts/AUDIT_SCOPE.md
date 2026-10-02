@@ -10,6 +10,28 @@ is not an audit, a security certification, or approval to deploy with real
 funds. The contract and its test flows are explicitly unaudited; mainnet use
 remains blocked until an independent audit and remediation review are complete.
 
+## Current verification snapshot
+
+Verified on 2026-10-02 against commit
+`e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`:
+
+- 8 offline Solidity unit tests passed.
+- 5 Sepolia integration tests passed, including the pinned historical Aave /
+  SwapRouter02 regression and the current-block liquidity/quote check.
+- The current-block read-only check observed block `11829996`, active liquidity
+  `4092621011472362846694`, and `0.387834796591938661 LINK` for 1 DAI, above
+  the configured `0.3 LINK` minimum.
+- 25 deployment-guard tests passed.
+- 31 Python monitoring and alert tests passed (6 history/recording, 9 workflow,
+  16 alert tests).
+- Bash syntax checks passed. No key was read and no transaction was signed or
+  broadcast during these checks.
+
+The earlier live-check failure was traced to a custom Foundry console call
+after reading pool liquidity. Metrics now use named Foundry log events; the
+current quote test reaches QuoterV2 and passes. The live measurement is a
+point-in-time observation, not a guarantee of future pool liquidity or price.
+
 ## Scope
 
 ### In scope
@@ -22,6 +44,14 @@ remains blocked until an independent audit and remediation review are complete.
 - `foundry.toml` — compiler and test configuration.
 - `scripts/deploy-sepolia.sh` — testnet deployment guard, as operational
   security context.
+
+### Operational context reviewed (not Solidity contract scope)
+
+- `scripts/test-deploy-sepolia.sh` and the deploy/test GitHub Actions workflows.
+- The live liquidity-monitor workflow, `../scripts/record-sepolia-liquidity.py`,
+  and the team-alert builder.
+- Python tests for monitoring history, workflow configuration, and alert
+  delivery behavior.
 
 ### External trust assumptions
 
@@ -104,6 +134,17 @@ SEPOLIA_RPC_URL="<archive-capable Sepolia RPC URL>" \
   FOUNDRY_PROFILE=sepolia forge test \
   --use "$(command -v solc)" \
   --match-path 'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
+```
+
+Run the operational guard and monitoring tests from the repository root:
+
+```sh
+bash -n contracts/scripts/deploy-sepolia.sh \
+  contracts/scripts/test-deploy-sepolia.sh
+bash contracts/scripts/test-deploy-sepolia.sh
+python3 contracts/scripts/test_record_sepolia_liquidity.py
+python3 contracts/scripts/test_sepolia_liquidity_workflow.py
+python3 contracts/scripts/test_team_alert.py
 ```
 
 Do not put an RPC credential or wallet key in this handoff document. Build

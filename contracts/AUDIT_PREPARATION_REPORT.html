@@ -67,6 +67,7 @@
         border-radius: 9px;
       }
       .finding.blocker { border-left-color: var(--red-line); background: #fffaf8; }
+      .finding.resolved { border-left-color: var(--green-line); background: var(--green-bg); }
       .finding.info { border-left-color: var(--blue); }
       .finding.ops { border-left-color: var(--amber-line); }
       .badge {
@@ -121,7 +122,7 @@
         <p><strong>Contrat :</strong> Aave V3 leveraged-collateral flash-loan prototype</p>
         <p class="meta">
           État examiné : branche <code>main</code>, révision
-          <code>85191950e73660fc1a331d0b6f6c85bfc001bb6e</code> ·
+          <code>e1af59756e3802c1e7576fa0fc4785aaab2f1cf2</code> ·
           2 octobre 2026 · Solidity 0.8.28
         </p>
       </header>
@@ -140,22 +141,21 @@
       <section>
         <h2>Résumé</h2>
         <p>
-          Le contrat et ses tests locaux se compilent. Les 8 tests Foundry
-          mockés et les tests du garde-fou de déploiement passent. La régression
-          historique sur fork Sepolia passe également. Aucun défaut critique ou
-          élevé n’a été confirmé dans cette revue ciblée; cela ne constitue pas
-          une preuve qu’il n’en existe pas.
+          La révision examinée est <code>e1af59756e3802c1e7576fa0fc4785aaab2f1cf2</code>.
+          Les 8 tests Foundry mockés, les 5 tests d’intégration Sepolia, les 25
+          garde-fous de déploiement et les 31 tests Python de monitoring et
+          d’alertes passent. Le contrôle live et la régression historique passent
+          tous deux. Aucun défaut critique ou élevé n’a été confirmé dans cette
+          revue ciblée; cela ne prouve pas qu’il n’en existe pas.
         </p>
         <p>
-          <span class="badge red">Bloqueur opérationnel</span>
-          Le contrôle live Sepolia échoue après avoir trouvé le pool DAI/LINK et
-          lu une liquidité active non nulle, avant que le test ne termine la
-          vérification du quote. Un appel QuoterV2 séparé, en lecture seule,
-          renvoie toutefois <code>0.387834796591938661 LINK</code> par DAI,
-          au-dessus du minimum configuré de <code>0.3 LINK</code>. La cause du
-          revert du test live n’est pas établie. Comme le script de déploiement
-          exécute cette prévalidation avant tout broadcast, le déploiement reste
-          bloqué tant que ce contrôle n’est pas réparé et repassé.
+          <span class="badge green">Blocage précédent résolu</span>
+          Le contrôle live Sepolia s’est terminé au bloc
+          <code>11829996</code> : liquidité active
+          <code>4092621011472362846694</code> et quote de
+          <code>0.387834796591938661 LINK</code> pour 1 DAI, au-dessus du seuil
+          de <code>0.3 LINK</code>. Les vérifications n’ont signé ni diffusé
+          aucune transaction.
         </p>
       </section>
 
@@ -168,6 +168,13 @@
           <li><a href="scripts/deploy-sepolia.sh">Script de déploiement Sepolia</a></li>
           <li><a href="scripts/test-deploy-sepolia.sh">Tests du garde-fou de déploiement</a></li>
           <li><a href="../.github/workflows/deploy-sepolia.yml">Workflow GitHub Actions de déploiement</a></li>
+          <li><a href="../.github/workflows/test-sepolia-deployment-guards.yml">Workflow des tests de garde-fou</a></li>
+          <li><a href="../.github/workflows/check-sepolia-liquidity.yml">Workflow de monitoring live</a></li>
+          <li><a href="../scripts/record-sepolia-liquidity.py">Enregistrement et archivage des mesures</a></li>
+          <li><a href="scripts/team_alert.py">Construction et envoi des alertes</a></li>
+          <li><a href="scripts/test_record_sepolia_liquidity.py">Tests d’historique et de mesure</a></li>
+          <li><a href="scripts/test_sepolia_liquidity_workflow.py">Tests du workflow de monitoring</a></li>
+          <li><a href="scripts/test_team_alert.py">Tests des alertes</a></li>
           <li><a href="AUDIT_SCOPE.md">Périmètre, hypothèses et commandes reproductibles</a></li>
         </ul>
         <p>
@@ -180,28 +187,26 @@
       <section>
         <h2>Constats à remettre à l’auditeur</h2>
 
-        <article class="finding blocker">
-          <span class="badge red">PRE-01 · Bloqueur opérationnel</span>
-          <h3>Le contrôle live Sepolia échoue sans raison exploitable</h3>
+        <article class="finding resolved">
+          <span class="badge green">PRE-01 · Résolu et revérifié</span>
+          <h3>Le contrôle live Sepolia termine maintenant la lecture du quote</h3>
           <p>
-            <code>testCurrentSepoliaPoolQuoteMeetsMinimum</code> échoue lors de
-            l’exécution de la suite d’intégration. La trace montre que le
-            factory retrouve le pool DAI/LINK fee 500, que <code>slot0</code>
-            est initialisé et que <code>liquidity()</code> retourne une valeur
-            non nulle. La trace se termine ensuite par un revert générique;
-            elle ne confirme pas que l’appel QuoterV2 du test a été atteint.
+            La cause confirmée était l’appel direct à une interface console
+            personnalisée après la lecture de liquidité. Les métriques utilisent
+            désormais les événements Foundry <code>log_named_uint</code>, puis
+            le test atteint QuoterV2 et vérifie le seuil.
           </p>
           <p>
-            Un appel direct et non signé à QuoterV2 sur le même endpoint RPC
-            renvoie <code>0.387834796591938661 LINK</code> pour 1 DAI, supérieur
-            au seuil de <code>0.3 LINK</code>. Le test historique du routeur
-            SwapRouter02 et de l’état Aave, sur le fork épinglé, passe.
+            Le test live et la régression historique passent ensemble dans la
+            suite d’intégration. Au bloc <code>11829996</code>, le quote observé
+            est <code>0.387834796591938661 LINK</code> par DAI pour un seuil de
+            <code>0.3 LINK</code>. Ce résultat est une observation ponctuelle,
+            pas une garantie de liquidité ni de prix futurs.
           </p>
           <p>
-            <strong>Suite requise :</strong> diagnostiquer le revert du contrôle
-            live, faire passer séparément le test de quote courant, puis
-            relancer tout le préflight. Ne pas contourner le préflight pour
-            déployer.
+            <strong>État :</strong> le préflight ne bloque plus pour cette
+            raison; il doit rester bloquant si le pool, la liquidité ou le quote
+            ne satisfait plus les conditions.
           </p>
         </article>
 
@@ -290,8 +295,8 @@
             </tr>
             <tr>
               <td>Tests du script de déploiement</td>
-              <td><span class="badge green">Réussis</span></td>
-              <td>Refus réseau/signer, échec préflight, reçu, statut, code runtime et ordre des étapes.</td>
+              <td><span class="badge green">25 réussis</span></td>
+              <td>Réseau/signer, préflight, données Forge, reçus, statut, adresse, RPC post-déploiement, bytecode et sorties du workflow.</td>
             </tr>
             <tr>
               <td>Syntaxe Bash des scripts de déploiement</td>
@@ -299,22 +304,38 @@
               <td><code>bash -n</code> sur le script et son test.</td>
             </tr>
             <tr>
-              <td>Régression historique Aave + vrai SwapRouter02</td>
-              <td><span class="badge green">Réussie</span></td>
-              <td>Fork local au bloc Sepolia épinglé; aucun portefeuille privé ni broadcast.</td>
+              <td>Suite d’intégration Sepolia : fork historique, préflight live et seuils</td>
+              <td><span class="badge green">5 réussis</span></td>
+              <td>Fork au bloc épinglé et lecture seule du réseau courant; aucune clé ni transaction diffusée.</td>
             </tr>
             <tr>
-              <td>Contrôle live du pool et du quote Sepolia</td>
-              <td><span class="badge red">Échec à diagnostiquer</span></td>
-              <td>Pool initialisé et liquidité non nulle observés; le test revert avant de confirmer le quote.</td>
+              <td>Mesure live au bloc 11829996</td>
+              <td><span class="badge green">Contrôle passé</span></td>
+              <td>Liquidité active 4092621011472362846694; quote 0.387834796591938661 LINK/DAI; seuil 0.3.</td>
             </tr>
             <tr>
-              <td>Quote QuoterV2 direct en lecture seule</td>
-              <td><span class="badge green">0.387834796591938661 LINK</span></td>
-              <td>1 DAI, fee 500; résultat supérieur au seuil de 0.3 LINK au moment du contrôle.</td>
+              <td>Tests du registre CSV et de son archivage</td>
+              <td><span class="badge green">6 réussis</span></td>
+              <td>Mesures partielles, résultats d’échec et rotations d’archives.</td>
+            </tr>
+            <tr>
+              <td>Tests de configuration du workflow de monitoring</td>
+              <td><span class="badge green">9 réussis</span></td>
+              <td>Événements, alertes et règles de concurrence.</td>
+            </tr>
+            <tr>
+              <td>Tests de fraîcheur et de livraison des alertes</td>
+              <td><span class="badge green">16 réussis</span></td>
+              <td>Mesures obsolètes, échecs, redirections, erreurs réseau et confidentialité des webhooks.</td>
             </tr>
           </tbody>
         </table>
+        <p class="muted">
+          Note de style non bloquante : <code>forge fmt --check</code> signale
+          des différences de mise en forme dans les sources Solidity existantes.
+          Aucune reformatisation globale n’a été appliquée afin d’éviter un
+          changement sans rapport avec les vérifications de sécurité.
+        </p>
       </section>
 
       <section>
@@ -331,24 +352,24 @@
       <section>
         <h2>Recommandations avant remise finale</h2>
         <ol>
-          <li>Résoudre PRE-01 et conserver le préflight bloquant en cas d’échec.</li>
-          <li>Remettre à l’auditeur cette révision exacte, le fichier <code>AUDIT_SCOPE.md</code> et les commandes de test reproductibles.</li>
+          <li>Remettre à l’auditeur cette révision exacte, le fichier <code>AUDIT_SCOPE.md</code>, ce rapport et les commandes de test reproductibles.</li>
           <li>Demander une revue explicite du callback Aave, de la délégation variable, du calcul du Health Factor, de la comptabilité par delta de solde, du chemin Uniswap et des tokens non standards.</li>
-          <li>Demander la vérification des adresses de dépendances et de la stratégie de gestion des clés du workflow.</li>
-          <li>Après audit, corriger les constats, refaire les tests et faire réexaminer les changements avant toute décision mainnet.</li>
+          <li>Faire confirmer les adresses des dépendances, la stratégie de gestion des clés et l’usage prévu des routes caller-supplied.</li>
+          <li>Garder le préflight live bloquant; refaire les tests après toute modification du contrat, du workflow ou de ses contrôles.</li>
+          <li>Après l’audit indépendant, corriger les constats et faire réexaminer les changements avant toute décision mainnet.</li>
         </ol>
       </section>
 
       <section>
         <h2>Conclusion</h2>
         <p>
-          Le dossier contient un périmètre clair, des tests offline utiles, une
-          régression historique réussie et un garde-fou de déploiement qui
-          échoue de façon conservatrice. Le contrôle live Sepolia n’est
-          actuellement pas vert et doit être réparé avant un prochain
-          déploiement. Cette préparation peut accompagner une première revue
-          indépendante, mais ne remplace ni l’audit du contrat ni l’analyse
-          économique et protocolaire des intégrations.
+          Le blocage live identifié dans la première version du rapport est
+          résolu et le contrôle actuel du pool/quoter passe. Les tests du contrat,
+          les contrôles de déploiement, le monitoring et les alertes sont verts
+          sur cette révision. Aucun déploiement n’a été effectué pendant cette
+          vérification. Le projet est prêt à être remis à un auditeur indépendant;
+          il n’est pas pour autant audité, certifié ou autorisé pour des fonds
+          réels.
         </p>
       </section>
 
