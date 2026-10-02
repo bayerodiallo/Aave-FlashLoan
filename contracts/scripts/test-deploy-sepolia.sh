@@ -58,6 +58,10 @@ case "${1-}" in
   create)
     shift
     printf '%s\n' "$@" > "$TEST_FORGE_CREATE_ARGS_LOG"
+    if [[ "$TEST_FORGE_CREATE_STATUS" -ne 0 ]]; then
+      echo "simulated forge create failure" >&2
+      exit "$TEST_FORGE_CREATE_STATUS"
+    fi
     printf 'Deployer: %s\n' "$TEST_SIGNER"
     printf 'Deployed to: %s\n' "$TEST_DEPLOYED_ADDRESS"
     printf 'Transaction hash: %s\n' "$TEST_TRANSACTION_HASH"
@@ -91,6 +95,7 @@ run_deploy_case() {
   local runtime_code="${7:-0x6000}"
   local post_deploy_chain_id="${8:-$chain_id}"
   local receipt_address="${9:-$EXPECTED_DEPLOYED_ADDRESS}"
+  local forge_create_status="${10:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -110,6 +115,7 @@ run_deploy_case() {
     TEST_DEPLOYED_ADDRESS="$EXPECTED_DEPLOYED_ADDRESS" \
     TEST_TRANSACTION_HASH="$EXPECTED_TRANSACTION_HASH" \
     TEST_RUNTIME_CODE="$runtime_code" \
+    TEST_FORGE_CREATE_STATUS="$forge_create_status" \
     PATH="$STUB_BIN:$PATH" \
     "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
     LAST_EXIT_STATUS=0
@@ -264,6 +270,34 @@ if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log"; then
   exit 1
 fi
 echo "PASS: successful deployment requires a confirmed receipt and runtime code"
+
+SIMULATED_CREATE_FAILURE_STATUS=37
+run_deploy_case failed-create 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" \
+  "$SIMULATED_CREATE_FAILURE_STATUS"
+if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_CREATE_FAILURE_STATUS" ]] ||
+  ! grep -Fq "Deployment command failed with status $SIMULATED_CREATE_FAILURE_STATUS." "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq 'simulated forge create failure' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed contract creation did not preserve and report its status" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+POST_CREATE_RPC_CALLS="$(
+  awk '
+    /^forge create/ {
+      create_line = NR
+      created = 1
+    }
+    created && /^cast / && NR > create_line { print }
+  ' "$LAST_CASE_DIR/calls.log"
+)"
+if [[ -n "$POST_CREATE_RPC_CALLS" ]]; then
+  echo "FAIL: post-deployment RPC checks ran after forge create failed" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+assert_no_summary "a failed contract creation"
+echo "PASS: failed contract creation reports its status and skips post-deployment RPC checks"
 
 run_deploy_case missing-receipt 11155111 "$EXPECTED_SIGNER" 0 missing
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
