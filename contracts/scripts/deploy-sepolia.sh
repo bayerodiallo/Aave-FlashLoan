@@ -87,7 +87,13 @@ if [[ ! "$TRANSACTION_HASH" =~ ^0x[[:xdigit:]]{64}$ ]]; then
   exit 1
 fi
 
-POST_DEPLOY_CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"
+if POST_DEPLOY_CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"; then
+  :
+else
+  POST_DEPLOY_CHAIN_ID_STATUS=$?
+  echo "Deployment failed verification: could not read the RPC chain ID after deployment." >&2
+  exit "$POST_DEPLOY_CHAIN_ID_STATUS"
+fi
 if [[ "$POST_DEPLOY_CHAIN_ID" != "11155111" ]]; then
   echo "Deployment failed verification: RPC chain ID is $POST_DEPLOY_CHAIN_ID, expected Sepolia (11155111)." >&2
   exit 1

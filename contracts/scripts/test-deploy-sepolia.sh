@@ -17,6 +17,10 @@ printf 'cast %s\n' "$*" >> "$TEST_CALL_LOG"
 case "${1-}" in
   chain-id)
     if [[ "$(grep -c '^cast chain-id' "$TEST_CALL_LOG")" -gt 1 ]]; then
+      if [[ "$TEST_POST_DEPLOY_CHAIN_ID_STATUS" -ne 0 ]]; then
+        echo "simulated post-deployment chain-id RPC failure" >&2
+        exit "$TEST_POST_DEPLOY_CHAIN_ID_STATUS"
+      fi
       printf '%s\n' "$TEST_POST_DEPLOY_CHAIN_ID"
     else
       if [[ "$TEST_CHAIN_ID_STATUS" -ne 0 ]]; then
@@ -160,6 +164,7 @@ run_deploy_case() {
   local wallet_address_status="${16:-0}"
   local deployed_address="${17:-$EXPECTED_DEPLOYED_ADDRESS}"
   local transaction_hash="${18:-$EXPECTED_TRANSACTION_HASH}"
+  local post_deploy_chain_id_status="${19:-0}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -181,6 +186,7 @@ run_deploy_case() {
     TEST_CHAIN_ID="$chain_id" \
     TEST_CHAIN_ID_STATUS="$chain_id_status" \
     TEST_POST_DEPLOY_CHAIN_ID="$post_deploy_chain_id" \
+    TEST_POST_DEPLOY_CHAIN_ID_STATUS="$post_deploy_chain_id_status" \
     TEST_SIGNER="$signer" \
     TEST_FORGE_TEST_STATUS="$forge_test_status" \
     TEST_RECEIPT_RESULT="$receipt_result" \
@@ -770,5 +776,31 @@ if grep -Fq 'cast receipt' "$LAST_CASE_DIR/calls.log"; then
   exit 1
 fi
 echo "PASS: the post-deploy chain ID must still be Sepolia"
+
+SIMULATED_POST_DEPLOY_CHAIN_ID_FAILURE_STATUS=42
+run_deploy_case failed-post-deploy-chain-id-request 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 valid 0 \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" \
+  "$SIMULATED_POST_DEPLOY_CHAIN_ID_FAILURE_STATUS"
+if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_POST_DEPLOY_CHAIN_ID_FAILURE_STATUS" ]] ||
+  ! grep -Fq 'simulated post-deployment chain-id RPC failure' "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq 'could not read the RPC chain ID after deployment' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed post-deployment chain-ID request was accepted or its status was lost" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if [[ "$(grep -c '^cast chain-id' "$LAST_CASE_DIR/calls.log")" -ne 2 ]] ||
+  grep -Eq '^cast (receipt|code) ' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: receipt or runtime-code checks ran after the post-deployment chain-ID request failed" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: deployment success was reported after the post-deployment chain-ID request failed" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a failed post-deployment chain-ID request"
+echo "PASS: a failed post-deployment chain-ID request preserves its status and publishes no results"
 
 echo "All Sepolia deployment guard tests passed."
