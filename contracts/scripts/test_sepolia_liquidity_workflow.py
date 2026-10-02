@@ -1,6 +1,7 @@
 import ast
 import csv
 import gzip
+import json
 import os
 import re
 import shutil
@@ -69,6 +70,9 @@ def evaluate_condition(
     test_alert,
     check_result,
     measurements_stale="false",
+    stale_alert_due="false",
+    measurements_recovered="false",
+    alert_state_saved="true",
 ):
     """Evaluate the small GitHub Actions expression subset used by this workflow."""
     expression = condition.replace("&&", " and ").replace("||", " or ")
@@ -81,7 +85,12 @@ def evaluate_condition(
         "needs": {
             "check": {
                 "result": check_result,
-                "outputs": {"measurements_stale": measurements_stale.title()},
+                "outputs": {
+                    "measurements_stale": measurements_stale.title(),
+                    "stale_alert_due": stale_alert_due.title(),
+                    "measurements_recovered": measurements_recovered.title(),
+                    "alert_state_saved": alert_state_saved.title(),
+                },
             }
         },
     }
@@ -181,10 +190,12 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         cls.check_job = extract_job(cls.workflow, "check")
         cls.failure_job = extract_job(cls.workflow, "notify-failure")
         cls.stale_job = extract_job(cls.workflow, "notify-stale")
+        cls.recovered_job = extract_job(cls.workflow, "notify-recovered")
         cls.test_job = extract_job(cls.workflow, "notify-test")
         cls.check_condition = job_condition(cls.check_job)
         cls.failure_condition = job_condition(cls.failure_job)
         cls.stale_condition = job_condition(cls.stale_job)
+        cls.recovered_condition = job_condition(cls.recovered_job)
         cls.test_condition = job_condition(cls.test_job)
 
     def run_history_workflow(self, script, environment, project_dir):
@@ -205,6 +216,9 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         check_result="success",
         ref="refs/heads/main",
         measurements_stale="false",
+        stale_alert_due="false",
+        measurements_recovered="false",
+        alert_state_saved="true",
     ):
         context = {
             "event_name": event_name,
@@ -212,11 +226,15 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             "test_alert": test_alert,
             "check_result": check_result,
             "measurements_stale": measurements_stale,
+            "stale_alert_due": stale_alert_due,
+            "measurements_recovered": measurements_recovered,
+            "alert_state_saved": alert_state_saved,
         }
         return {
             "check": evaluate_condition(self.check_condition, **context),
             "failure": evaluate_condition(self.failure_condition, **context),
             "stale": evaluate_condition(self.stale_condition, **context),
+            "recovered": evaluate_condition(self.recovered_condition, **context),
             "test": evaluate_condition(self.test_condition, **context),
         }
 
@@ -233,6 +251,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                 self.assertTrue(jobs["check"])
                 self.assertFalse(jobs["failure"])
                 self.assertFalse(jobs["stale"])
+                self.assertFalse(jobs["recovered"])
                 self.assertFalse(jobs["test"])
 
     def test_manual_test_alert_sends_only_the_labeled_test_message(self):
@@ -242,6 +261,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertFalse(jobs["check"])
         self.assertFalse(jobs["failure"])
         self.assertFalse(jobs["stale"])
+        self.assertFalse(jobs["recovered"])
         self.assertTrue(jobs["test"])
 
         for forbidden in (
@@ -272,6 +292,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                 self.assertTrue(jobs["check"])
                 self.assertTrue(jobs["failure"])
                 self.assertFalse(jobs["stale"])
+                self.assertFalse(jobs["recovered"])
                 self.assertFalse(jobs["test"])
 
         self.assertIn("needs: check", self.failure_job)
@@ -286,26 +307,62 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                     "schedule",
                     check_result=result,
                     measurements_stale="true",
+                    stale_alert_due="true",
                 )
                 self.assertTrue(jobs["stale"])
 
         self.assertIn("needs: check", self.stale_job)
         self.assertIn(
-            "needs.check.outputs.measurements_stale == 'true'",
+            "needs.check.outputs.stale_alert_due == 'true'",
             self.stale_job,
         )
+        self.assertIn("needs.check.outputs.alert_state_saved == 'true'", self.stale_job)
         self.assertIn("--kind stale", self.stale_job)
         self.assertIn("Send stale-history notification", self.stale_job)
         self.assertIn("--send --input", self.stale_job)
 
-    def test_freshness_uses_restored_history_before_recording_a_new_run(self):
+    def test_repeated_stale_runs_do_not_resend_and_fresh_runs_notify_recovery(self):
+        repeated_stale = self.evaluate_jobs(
+            "schedule",
+            measurements_stale="true",
+            stale_alert_due="false",
+        )
+        self.assertFalse(repeated_stale["stale"])
+        self.assertFalse(repeated_stale["recovered"])
+
+        recovered = self.evaluate_jobs(
+            "schedule",
+            measurements_recovered="true",
+        )
+        self.assertFalse(recovered["stale"])
+        self.assertTrue(recovered["recovered"])
+        self.assertIn("--kind recovery", self.recovered_job)
+        self.assertIn("Send monitoring-recovered notification", self.recovered_job)
+        self.assertIn(
+            "needs.check.outputs.measurements_recovered == 'true'",
+            self.recovered_job,
+        )
+        self.assertIn("needs.check.outputs.alert_state_saved == 'true'", self.recovered_job)
+
+        unsaved_transition = self.evaluate_jobs(
+            "schedule",
+            measurements_stale="true",
+            stale_alert_due="true",
+            alert_state_saved="false",
+        )
+        self.assertFalse(unsaved_transition["stale"])
+
+    def test_freshness_uses_restored_history_after_recording_the_current_run(self):
         run_script = self.check_job[self.check_job.index("        run: |") :]
         restore_position = run_script.index("gh release download")
         freshness_position = run_script.index("--kind freshness")
         recorder_position = run_script.index("python3 scripts/record-sepolia-liquidity.py")
 
         self.assertLess(restore_position, freshness_position)
-        self.assertLess(freshness_position, recorder_position)
+        self.assertLess(recorder_position, freshness_position)
+        self.assertIn("sepolia-liquidity-alert-state.json", run_script)
+        self.assertIn('--state "$alert_state"', run_script)
+        self.assertIn('echo "alert_state_saved=true" >> "$GITHUB_OUTPUT"', run_script)
         self.assertIn('SEPOLIA_LIQUIDITY_MAX_AGE_HOURS: "12"', self.workflow)
         self.assertIn(
             "measurements_stale: ${{ steps.monitor.outputs.measurements_stale }}",
@@ -501,6 +558,10 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                 writer = csv.DictWriter(snapshot, fieldnames=HISTORY_FIELDS)
                 writer.writeheader()
                 writer.writerows(rows)
+            (release_dir / "sepolia-liquidity-alert-state.json").write_text(
+                '{"schema_version": 1, "stale": true}\n',
+                encoding="utf-8",
+            )
 
             call_log = root / "gh-calls.txt"
             fail_marker = root / "failed-once"
@@ -511,7 +572,7 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                     "FAKE_GH_RELEASE_DIR": str(release_dir),
                     "FAKE_GH_CALL_LOG": str(call_log),
                     "FAIL_ARCHIVE_ONCE": str(fail_marker),
-                    "GITHUB_OUTPUT": str(root / "github-output.txt"),
+                    "GITHUB_OUTPUT": str(root / "github-output-first.txt"),
                     "GITHUB_RUN_ID": "200",
                     "GITHUB_RUN_ATTEMPT": "1",
                     "GITHUB_SHA": "current",
@@ -547,8 +608,17 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             )
 
             environment["GITHUB_RUN_ATTEMPT"] = "2"
+            environment["GITHUB_OUTPUT"] = str(root / "github-output-second.txt")
             resumed = self.run_history_workflow(run_script, environment, project_dir)
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertIn(
+                "measurements_recovered=true\n",
+                Path(environment["GITHUB_OUTPUT"]).read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "alert_state_saved=true\n",
+                Path(environment["GITHUB_OUTPUT"]).read_text(encoding="utf-8"),
+            )
 
             final_snapshot = release_dir / "sepolia-liquidity-state-200-2-1.csv"
             self.assertTrue(final_snapshot.exists())
@@ -596,6 +666,13 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(len(archived_runs), len(set(archived_runs)))
+            alert_state = release_dir / "sepolia-liquidity-alert-state.json"
+            self.assertTrue(alert_state.exists())
+            self.assertEqual(
+                json.loads(alert_state.read_text(encoding="utf-8")),
+                {"schema_version": 1, "stale": False},
+            )
+            self.assertNotIn("webhook", alert_state.read_text(encoding="utf-8").lower())
 
             calls = call_log.read_text(encoding="utf-8").splitlines()
             pending_upload = calls.index(
@@ -613,6 +690,13 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             )
             self.assertLess(pending_upload, january_failure_run_upload)
             self.assertLess(january_failure_run_upload, february_failure_run_upload)
+            self.assertTrue(
+                any(
+                    "release download sepolia-liquidity-history --pattern "
+                    "sepolia-liquidity-alert-state.json" in call
+                    for call in calls
+                )
+            )
 
     def test_manual_test_alert_is_limited_to_main(self):
         jobs = self.evaluate_jobs(

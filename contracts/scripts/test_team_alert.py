@@ -16,8 +16,10 @@ from urllib.error import HTTPError, URLError
 
 from team_alert import (
     AlertConfigurationError,
+    assess_alert_transition,
     assess_history_freshness,
     build_failure_payload,
+    build_recovery_payload,
     build_stale_payload,
     build_test_payload,
     main,
@@ -94,6 +96,25 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 self.assertIn(RUN_URL, message)
                 self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
 
+    def test_recovery_payloads_identify_the_fresh_measurement(self):
+        for provider, message_key in (
+            ("slack", "text"),
+            ("discord", "content"),
+            ("teams", "text"),
+        ):
+            with self.subTest(provider=provider):
+                payload = build_recovery_payload(
+                    provider,
+                    "2026-10-02T00:00:00Z",
+                    RUN_URL,
+                )
+                message = payload[message_key]
+                self.assertIn("monitoring has recovered", message)
+                self.assertIn("fresh measurement", message)
+                self.assertIn("2026-10-02T00:00:00Z", message)
+                self.assertIn(RUN_URL, message)
+                self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
     def test_stale_alert_cli_writes_an_actionable_payload_without_webhook_details(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir) / "payload.json"
@@ -132,9 +153,45 @@ class TeamAlertPayloadTests(unittest.TestCase):
             self.assertNotIn(WEBHOOK_URL, payload_json)
             self.assertNotIn(WEBHOOK_URL, result.stdout + result.stderr)
 
+    def test_recovery_alert_cli_writes_measurement_and_run_link(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "payload.json"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                    "LAST_MEASUREMENT_AT": "2026-10-02T00:00:00Z",
+                    "WORKFLOW_RUN_URL": RUN_URL,
+                }
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "recovery",
+                    "--output",
+                    str(output_path),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_json = output_path.read_text(encoding="utf-8")
+            payload = json.loads(payload_json)
+            self.assertIn("monitoring has recovered", payload["text"])
+            self.assertIn("2026-10-02T00:00:00Z", payload["text"])
+            self.assertIn(RUN_URL, payload["text"])
+            self.assertNotIn(WEBHOOK_URL, payload_json)
+
     def test_stale_history_becomes_fresh_when_a_new_measurement_is_recorded(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             csv_path = Path(temp_dir) / "history.csv"
+            state_path = Path(temp_dir) / "alert-state.json"
             fields = [
                 "recorded_at_utc",
                 "run_id",
@@ -160,9 +217,17 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 )
 
             now = datetime(2026, 10, 2, 0, 0, tzinfo=timezone.utc)
-            stale = assess_history_freshness(csv_path, 12, now=now)
+            stale = assess_alert_transition(
+                csv_path, 12, state_path, now=now
+            )
             self.assertTrue(stale["stale"])
+            self.assertTrue(stale["stale_alert_due"])
+            self.assertFalse(stale["recovered"])
             self.assertEqual(stale["measurement_age_hours"], "24.00")
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8")),
+                {"schema_version": 1, "stale": True},
+            )
 
             with csv_path.open("a", encoding="utf-8", newline="") as history:
                 writer = csv.DictWriter(history, fieldnames=fields)
@@ -178,8 +243,12 @@ class TeamAlertPayloadTests(unittest.TestCase):
                     }
                 )
 
-            recovered = assess_history_freshness(csv_path, 12, now=now)
+            recovered = assess_alert_transition(
+                csv_path, 12, state_path, now=now
+            )
             self.assertFalse(recovered["stale"])
+            self.assertFalse(recovered["stale_alert_due"])
+            self.assertTrue(recovered["recovered"])
             self.assertEqual(
                 recovered["latest_measurement_at"],
                 "2026-10-02T00:00:00Z",
@@ -187,6 +256,95 @@ class TeamAlertPayloadTests(unittest.TestCase):
             output_path = Path(temp_dir) / "github-output.txt"
             write_freshness_outputs(output_path, recovered)
             self.assertIn("measurements_stale=false\n", output_path.read_text())
+            self.assertIn("stale_alert_due=false\n", output_path.read_text())
+            self.assertIn("measurements_recovered=true\n", output_path.read_text())
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8")),
+                {"schema_version": 1, "stale": False},
+            )
+
+    def test_repeated_stale_runs_do_not_repeat_the_alert_and_state_survives_cli_runs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            state_path = Path(temp_dir) / "alert-state.json"
+            output_path = Path(temp_dir) / "github-output.txt"
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n"
+                "2000-01-01T00:00:00Z,1,measured,400000000000000000,100\n",
+                encoding="utf-8",
+            )
+
+            command = [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--kind",
+                "freshness",
+                "--csv",
+                str(csv_path),
+                "--state",
+                str(state_path),
+                "--max-age-hours",
+                "12",
+                "--github-output",
+                str(output_path),
+            ]
+            for expected_due in ("true", "false", "false"):
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    f"stale_alert_due={expected_due}\n",
+                    output_path.read_text(encoding="utf-8"),
+                )
+                output_path.write_text("", encoding="utf-8")
+
+            stored_state = state_path.read_text(encoding="utf-8")
+            self.assertEqual(
+                json.loads(stored_state),
+                {"schema_version": 1, "stale": True},
+            )
+            self.assertNotIn("webhook", stored_state.lower())
+
+    def test_history_without_a_measurement_does_not_send_a_recovery_notice(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            state_path = Path(temp_dir) / "alert-state.json"
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n",
+                encoding="utf-8",
+            )
+            state_path.write_text(
+                '{"schema_version": 1, "stale": true}\n',
+                encoding="utf-8",
+            )
+
+            freshness = assess_alert_transition(csv_path, 12, state_path)
+
+            self.assertTrue(freshness["stale"])
+            self.assertFalse(freshness["stale_alert_due"])
+            self.assertFalse(freshness["recovered"])
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8")),
+                {"schema_version": 1, "stale": True},
+            )
+
+    def test_invalid_saved_alert_state_fails_instead_of_resetting_the_latch(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "history.csv"
+            state_path = Path(temp_dir) / "alert-state.json"
+            csv_path.write_text(
+                "recorded_at_utc,block_number,quote_status,quote_link_wei,active_liquidity_raw\n"
+                "2000-01-01T00:00:00Z,1,measured,400000000000000000,100\n",
+                encoding="utf-8",
+            )
+            state_path.write_text('{"schema_version": 1, "stale": "yes"}')
+
+            with self.assertRaisesRegex(ValueError, "saved measurement alert state"):
+                assess_alert_transition(csv_path, 12, state_path)
 
     def test_recent_failure_without_measurements_does_not_refresh_history(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -252,6 +410,8 @@ class TeamAlertPayloadTests(unittest.TestCase):
                     "freshness",
                     "--csv",
                     str(csv_path),
+                    "--state",
+                    str(Path(temp_dir) / "alert-state.json"),
                     "--max-age-hours",
                     "12",
                     "--github-output",

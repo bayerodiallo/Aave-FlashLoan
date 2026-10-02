@@ -194,10 +194,61 @@ def assess_history_freshness(csv_path, max_age_hours, now=None):
     }
 
 
+def _read_alert_state(state_path):
+    path = Path(state_path)
+    if not path.exists():
+        return False
+
+    try:
+        with path.open(encoding="utf-8") as state_file:
+            state = json.load(state_file)
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("The saved measurement alert state is invalid.") from error
+
+    if (
+        not isinstance(state, dict)
+        or set(state) != {"schema_version", "stale"}
+        or type(state["schema_version"]) is not int
+        or state["schema_version"] != 1
+        or type(state["stale"]) is not bool
+    ):
+        raise ValueError("The saved measurement alert state is invalid.")
+    return state["stale"]
+
+
+def _write_alert_state(state_path, stale):
+    path = Path(state_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(f".{path.name}.tmp")
+    with temporary_path.open("w", encoding="utf-8") as state_file:
+        json.dump({"schema_version": 1, "stale": stale}, state_file)
+        state_file.write("\n")
+    temporary_path.replace(path)
+
+
+def assess_alert_transition(csv_path, max_age_hours, state_path, now=None):
+    """Assess history and persist whether the monitor is in a stale period."""
+    freshness = assess_history_freshness(csv_path, max_age_hours, now=now)
+    was_stale = _read_alert_state(state_path)
+    has_measurement = bool(freshness["latest_measurement_at"])
+    is_stale = freshness["stale"] if has_measurement else was_stale
+    freshness["stale"] = is_stale
+    freshness["stale_alert_due"] = is_stale and not was_stale
+    freshness["recovered"] = was_stale and has_measurement and not is_stale
+    _write_alert_state(state_path, is_stale)
+    return freshness
+
+
 def write_freshness_outputs(output_path, freshness):
     """Write sanitized freshness details to a GitHub Actions output file."""
     with open(output_path, "a", encoding="utf-8") as output_file:
         output_file.write(f"measurements_stale={str(freshness['stale']).lower()}\n")
+        output_file.write(
+            f"stale_alert_due={str(freshness['stale_alert_due']).lower()}\n"
+        )
+        output_file.write(
+            f"measurements_recovered={str(freshness['recovered']).lower()}\n"
+        )
         output_file.write(
             f"latest_measurement_at={freshness['latest_measurement_at']}\n"
         )
@@ -236,6 +287,29 @@ def build_stale_payload(
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
+def build_recovery_payload(provider, measurement_at, run_url):
+    text = (
+        "Sepolia liquidity monitoring has recovered: a fresh measurement was "
+        f"recorded at {measurement_at}. Run: {run_url}"
+    )
+    if provider == "slack":
+        return {"text": text}
+    if provider == "discord":
+        return {"content": text}
+    if provider == "teams":
+        teams_text = (
+            "Sepolia liquidity monitoring has recovered: a fresh measurement "
+            f"was recorded at {html.escape(measurement_at)}. "
+            f"[Open the run]({html.escape(run_url)})."
+        )
+        return _teams_card(
+            "Sepolia liquidity monitoring recovered",
+            teams_text,
+            "12B76A",
+        )
+    raise AlertConfigurationError(PROVIDER_ERROR)
+
+
 def deliver_webhook(webhook_url, payload_path):
     """Send a prepared alert, reporting failures without exposing endpoint details."""
     try:
@@ -267,11 +341,15 @@ def deliver_webhook(webhook_url, payload_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--kind", choices=("failure", "test", "stale", "freshness"))
+    mode.add_argument(
+        "--kind",
+        choices=("failure", "test", "stale", "recovery", "freshness"),
+    )
     mode.add_argument("--send", action="store_true")
     parser.add_argument("--output")
     parser.add_argument("--input")
     parser.add_argument("--csv", type=Path)
+    parser.add_argument("--state", type=Path)
     parser.add_argument("--max-age-hours", type=float)
     parser.add_argument("--github-output")
     args = parser.parse_args()
@@ -281,14 +359,20 @@ def main():
             args.output
             or args.input
             or not args.csv
+            or not args.state
             or args.max_age_hours is None
             or not args.github_output
         ):
             parser.error(
-                "--kind freshness requires --csv, --max-age-hours, and --github-output"
+                "--kind freshness requires --csv, --state, --max-age-hours, "
+                "and --github-output"
             )
         try:
-            freshness = assess_history_freshness(args.csv, args.max_age_hours)
+            freshness = assess_alert_transition(
+                args.csv,
+                args.max_age_hours,
+                args.state,
+            )
             write_freshness_outputs(args.github_output, freshness)
         except (OSError, ValueError, csv.Error) as error:
             print(f"Could not assess Sepolia measurement freshness: {error}", file=sys.stderr)
@@ -300,6 +384,7 @@ def main():
             not args.input
             or args.output
             or args.csv
+            or args.state
             or args.max_age_hours is not None
             or args.github_output
         ):
@@ -321,6 +406,7 @@ def main():
         not args.output
         or args.input
         or args.csv
+        or args.state
         or args.github_output
         or args.max_age_hours is not None
     ):
@@ -342,6 +428,12 @@ def main():
         elif args.kind == "test":
             payload = build_test_payload(
                 provider,
+                os.environ["WORKFLOW_RUN_URL"],
+            )
+        elif args.kind == "recovery":
+            payload = build_recovery_payload(
+                provider,
+                os.environ["LAST_MEASUREMENT_AT"],
                 os.environ["WORKFLOW_RUN_URL"],
             )
         else:
