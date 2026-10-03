@@ -7,10 +7,12 @@ a Sepolia-only, unaudited testnet project—not an Arbitrum implementation, a
 security certification, or approval to use real funds. Mainnet use remains
 blocked until an independent audit and remediation review are complete.
 
-The checked-out revision when this file was prepared was
-`dd17568bdcd1af43d31e4f16f1d96a629354e6cc`. The earlier referenced commit
-`e1af59756e3802c1e7576fa0fc4785aaab2f1cf2` also contains the Sepolia Foundry
-prototype. This repository revision does not contain
+The source revision this scope describes is
+`dd17568bdcd1af43d31e4f16f1d96a629354e6cc`. The follow-on commit
+`81c5cf4de0c7e08be0fe307986e47cbc7b609cc1` adds only this root-level scope
+document; it does not change the contract or operational source. The earlier
+referenced commit `e1af59756e3802c1e7576fa0fc4785aaab2f1cf2` also contains the
+Sepolia Foundry prototype. This repository revision does not contain
 `AaveV3LeverageFlashLoanArbitrum.sol`, `TestFlashLoan.sol`, or a Hardhat
 configuration. Arbitrum-specific assumptions and addresses from a separate
 draft do not apply to this target.
@@ -63,9 +65,9 @@ and design mockup artifact are not part of this smart-contract review.
 ## Verification boundary
 
 The verification snapshot in the [contract audit scope](contracts/AUDIT_SCOPE.md)
-and [preparation report](contracts/AUDIT_PREPARATION_REPORT.html) was recorded against commit
-`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`, not the current checked-out
-revision. Treat those results as historical evidence only. Before review,
+and [preparation report](contracts/AUDIT_PREPARATION_REPORT.html) is for
+`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`, earlier than the source revision
+under review. Treat those results as historical evidence only. Before review,
 identify and pin the exact revision to audit, then rerun the relevant tests
 against it. Passing tests do not prove the listed security properties.
 
