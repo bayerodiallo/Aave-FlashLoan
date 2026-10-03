@@ -36,7 +36,7 @@ case "${1-}" in
       exit 2
     fi
     if [[ "$TEST_WALLET_ADDRESS_STATUS" -ne 0 ]]; then
-      echo "simulated wallet-address lookup failure: $TEST_WALLET_FAILURE_OUTPUT" >&2
+      echo "simulated wallet-address lookup failure: ${SEPOLIA_TEST_WALLET_PRIVATE_KEY-}" >&2
       exit "$TEST_WALLET_ADDRESS_STATUS"
     fi
     printf '%s\n' "$TEST_SIGNER"
@@ -89,13 +89,21 @@ set -euo pipefail
 printf 'forge %s\n' "$*" >> "$TEST_CALL_LOG"
 case "${1-}" in
   test)
+    if [[ -v SEPOLIA_TEST_WALLET_PRIVATE_KEY ]]; then
+      echo "forge test received signing key" >> "$TEST_CALL_LOG"
+    else
+      echo "forge test did not inherit signing key" >> "$TEST_CALL_LOG"
+    fi
+    if [[ "$TEST_FORGE_TEST_STATUS" -ne 0 ]]; then
+      echo "simulated forge test failure: ${SEPOLIA_TEST_WALLET_PRIVATE_KEY-}" >&2
+    fi
     exit "$TEST_FORGE_TEST_STATUS"
     ;;
   create)
     shift
     printf '%s\n' "$@" > "$TEST_FORGE_CREATE_ARGS_LOG"
     if [[ "$TEST_FORGE_CREATE_STATUS" -ne 0 ]]; then
-      echo "simulated forge create failure: $TEST_FORGE_FAILURE_OUTPUT" >&2
+      echo "simulated forge create failure: ${SEPOLIA_TEST_WALLET_PRIVATE_KEY-}" >&2
       exit "$TEST_FORGE_CREATE_STATUS"
     fi
     printf 'Deployer: %s\n' "$TEST_SIGNER"
@@ -191,8 +199,6 @@ run_deploy_case() {
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
-    TEST_FORGE_FAILURE_OUTPUT="$TEST_PRIVATE_KEY" \
-    TEST_WALLET_FAILURE_OUTPUT="$TEST_PRIVATE_KEY" \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     GITHUB_OUTPUT="$case_dir/outputs.txt" \
     GITHUB_RUN_ID=4242 \
@@ -576,16 +582,28 @@ assert_invalid_wallet_address_rejected "malformed"
 echo "PASS: a malformed successful wallet-address response stops before preflight and forge create"
 
 run_deploy_case failed-preflight 11155111 "$EXPECTED_SIGNER" 23
-if [[ "$LAST_EXIT_STATUS" -eq 0 ]]; then
-  echo "FAIL: a failed preflight was accepted" >&2
+if [[ "$LAST_EXIT_STATUS" -ne 23 ]] ||
+  ! grep -Fq 'simulated forge test failure:' "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq 'Preflight failed with status 23.' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed preflight was not reported with its status" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
 if ! grep -Fq 'forge test' "$LAST_CASE_DIR/calls.log"; then
   echo "FAIL: the preflight test was not run" >&2
   exit 1
 fi
+if ! grep -Fq 'forge test did not inherit signing key' "$LAST_CASE_DIR/calls.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/summary.md"; then
+  echo "FAIL: a failed preflight inherited or exposed the signing key" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  cat "$LAST_CASE_DIR/summary.md" >&2
+  exit 1
+fi
 assert_no_create "failed preflight"
-echo "PASS: failed preflight stops before forge create"
+assert_no_summary "a failed preflight"
+echo "PASS: failed preflight reports its status without inheriting the signing key or running forge create"
 
 run_deploy_case successful-preflight 11155111 \
   "0xCC57E262D591D9D93CCAFFF1FC65D01A753DD82D" 0

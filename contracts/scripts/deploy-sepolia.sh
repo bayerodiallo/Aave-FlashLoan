@@ -50,7 +50,14 @@ if SOLC_BIN="$(command -v solc)"; then
   FORGE_TEST_ARGS+=(--use "$SOLC_BIN")
 fi
 
-FOUNDRY_PROFILE=sepolia forge test "${FORGE_TEST_ARGS[@]}"
+if env -u SEPOLIA_TEST_WALLET_PRIVATE_KEY \
+  FOUNDRY_PROFILE=sepolia forge test "${FORGE_TEST_ARGS[@]}"; then
+  :
+else
+  PREFLIGHT_STATUS=$?
+  echo "Preflight failed with status $PREFLIGHT_STATUS." >&2
+  exit "$PREFLIGHT_STATUS"
+fi
 
 echo "Preflight passed. Deploying to Sepolia with the designated test wallet..."
 if DEPLOY_OUTPUT="$(
