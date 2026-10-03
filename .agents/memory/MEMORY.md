@@ -4,3 +4,4 @@
 - [Foundry fork telemetry](foundry-fork-telemetry.md) — emit `log_named_uint` events for metrics instead of calling the console address through a custom interface.
 - [Sepolia measurement freshness](sepolia-measurement-freshness.md) — failed CSV rows without observed pool data do not refresh the history's freshness.
 - [Git-safe backup revisions](git-safe-backup-revisions.md) — recheck HEAD after edits; automatic backup commits can advance the branch independently of source changes.
+- [Foundry interactive keystore imports](foundry-keystore-imports.md) — Cast's interactive key import needs a PTY; discard its transcript when handling secret input.

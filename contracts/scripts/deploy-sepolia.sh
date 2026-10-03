@@ -7,9 +7,32 @@ cd "$SCRIPT_DIR/.."
 : "${SEPOLIA_RPC_URL:?Set SEPOLIA_RPC_URL to a Sepolia JSON-RPC endpoint}"
 : "${SEPOLIA_TEST_WALLET_PRIVATE_KEY:?Set the Replit secret for the Sepolia test wallet}"
 
+SIGNING_PRIVATE_KEY="$SEPOLIA_TEST_WALLET_PRIVATE_KEY"
+export -n SIGNING_PRIVATE_KEY
+unset SEPOLIA_TEST_WALLET_PRIVATE_KEY
+
 EXPECTED_TEST_WALLET="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
 POOL="0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951"
 SWAP_ROUTER_02="0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
+
+SIGNING_TMP_DIR=""
+KEYSTORE_FILE=""
+KEYSTORE_PASSWORD_FILE=""
+PUBLICATION_TMP_DIR=""
+RECORD_TMP=""
+
+cleanup_temporary_files() {
+  if [[ -n "$RECORD_TMP" ]]; then
+    rm -f -- "$RECORD_TMP"
+  fi
+  if [[ -n "$PUBLICATION_TMP_DIR" ]]; then
+    rm -rf -- "$PUBLICATION_TMP_DIR"
+  fi
+  if [[ -n "$SIGNING_TMP_DIR" ]]; then
+    rm -rf -- "$SIGNING_TMP_DIR"
+  fi
+}
+trap cleanup_temporary_files EXIT
 
 if CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"; then
   :
@@ -23,8 +46,51 @@ if [[ "$CHAIN_ID" != "11155111" ]]; then
   exit 1
 fi
 
+ORIGINAL_UMASK="$(umask)"
+umask 077
+if ! SIGNING_TMP_DIR="$(mktemp -d)"; then
+  echo "Refusing deployment: could not create a temporary signing directory." >&2
+  exit 1
+fi
+KEYSTORE_DIR="$SIGNING_TMP_DIR/keystores"
+KEYSTORE_FILE="$KEYSTORE_DIR/sepolia-test-wallet"
+KEYSTORE_PASSWORD_FILE="$SIGNING_TMP_DIR/keystore-password"
+if ! mkdir -m 700 -- "$KEYSTORE_DIR"; then
+  echo "Refusing deployment: could not prepare a temporary signing keystore." >&2
+  exit 1
+fi
+unset KEYSTORE_PASSWORD
+if ! KEYSTORE_PASSWORD="$(openssl rand -hex 32)"; then
+  echo "Refusing deployment: could not generate a temporary keystore password." >&2
+  exit 1
+fi
+if ! printf '%s\n' "$KEYSTORE_PASSWORD" > "$KEYSTORE_PASSWORD_FILE"; then
+  echo "Refusing deployment: could not save the temporary keystore password." >&2
+  exit 1
+fi
+chmod 600 -- "$KEYSTORE_PASSWORD_FILE"
+umask "$ORIGINAL_UMASK"
+
+if printf '%s\n%s\n%s\n' \
+  "$SIGNING_PRIVATE_KEY" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" |
+  SEPOLIA_KEYSTORE_DIR="$KEYSTORE_DIR" \
+    env -u SIGNING_PRIVATE_KEY -u SEPOLIA_TEST_WALLET_PRIVATE_KEY \
+      timeout 30s script -qefc \
+        'cast wallet import sepolia-test-wallet --interactive --keystore-dir "$SEPOLIA_KEYSTORE_DIR"' \
+        /dev/null > /dev/null 2>&1; then
+  :
+else
+  KEYSTORE_IMPORT_STATUS=$?
+  unset SIGNING_PRIVATE_KEY KEYSTORE_PASSWORD
+  echo "Refusing deployment: could not prepare the temporary signing keystore." >&2
+  exit "$KEYSTORE_IMPORT_STATUS"
+fi
+unset KEYSTORE_PASSWORD
+
 if DEPLOYER="$(
-  cast wallet address --private-key "$SEPOLIA_TEST_WALLET_PRIVATE_KEY" 2>/dev/null |
+  cast wallet address \
+    --keystore "$KEYSTORE_FILE" \
+    --password-file "$KEYSTORE_PASSWORD_FILE" 2>/dev/null |
     tr '[:upper:]' '[:lower:]'
 )"; then
   :
@@ -63,16 +129,19 @@ echo "Preflight passed. Deploying to Sepolia with the designated test wallet..."
 if DEPLOY_OUTPUT="$(
   forge create \
     --rpc-url "$SEPOLIA_RPC_URL" \
-    --private-key "$SEPOLIA_TEST_WALLET_PRIVATE_KEY" \
+    --keystore "$KEYSTORE_FILE" \
+    --password-file "$KEYSTORE_PASSWORD_FILE" \
     --broadcast \
     --color never \
     --constructor-args "$POOL" "$SWAP_ROUTER_02" \
     AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan 2>&1
 )"; then
+  unset SIGNING_PRIVATE_KEY
   printf '%s\n' "$DEPLOY_OUTPUT"
 else
   DEPLOY_STATUS=$?
-  SAFE_DEPLOY_OUTPUT="${DEPLOY_OUTPUT//"$SEPOLIA_TEST_WALLET_PRIVATE_KEY"/[REDACTED]}"
+  SAFE_DEPLOY_OUTPUT="${DEPLOY_OUTPUT//"$SIGNING_PRIVATE_KEY"/[REDACTED]}"
+  unset SIGNING_PRIVATE_KEY
   printf '%s\n' "$SAFE_DEPLOY_OUTPUT" >&2
   echo "Deployment command failed with status $DEPLOY_STATUS." >&2
   exit "$DEPLOY_STATUS"
@@ -169,18 +238,6 @@ if [[ ! "$RUNTIME_CODE" =~ ^0x([[:xdigit:]]{2})+$ ]]; then
   echo "Deployment failed verification: no runtime code exists at $RECEIPT_ADDRESS on Sepolia." >&2
   exit 1
 fi
-
-PUBLICATION_TMP_DIR=""
-RECORD_TMP=""
-cleanup_publication_files() {
-  if [[ -n "$RECORD_TMP" ]]; then
-    rm -f -- "$RECORD_TMP"
-  fi
-  if [[ -n "$PUBLICATION_TMP_DIR" ]]; then
-    rm -rf -- "$PUBLICATION_TMP_DIR"
-  fi
-}
-trap cleanup_publication_files EXIT
 
 if ! PUBLICATION_TMP_DIR="$(mktemp -d)"; then
   echo "Deployment results were not published: temporary files could not be created." >&2

@@ -14,6 +14,10 @@ cat > "$STUB_BIN/cast" <<'STUB'
 set -euo pipefail
 
 printf 'cast %s\n' "$*" >> "$TEST_CALL_LOG"
+if [[ -v SEPOLIA_TEST_WALLET_PRIVATE_KEY || -v SIGNING_PRIVATE_KEY ]]; then
+  echo "cast inherited signing key" >&2
+  exit 2
+fi
 case "${1-}" in
   chain-id)
     if [[ "$(grep -c '^cast chain-id' "$TEST_CALL_LOG")" -gt 1 ]]; then
@@ -31,12 +35,53 @@ case "${1-}" in
     fi
     ;;
   wallet)
+    if [[ "${2-}" == "import" ]]; then
+      if [[ "${3-}" != "sepolia-test-wallet" ||
+        ! " $* " == *" --interactive "* ]]; then
+        echo "Unexpected cast wallet import command: $*" >&2
+        exit 2
+      fi
+      if [[ -v SEPOLIA_TEST_WALLET_PRIVATE_KEY ]]; then
+        echo "cast wallet import inherited signing key" >&2
+        exit 2
+      fi
+      if [[ -v SIGNING_PRIVATE_KEY ]]; then
+        echo "cast wallet import inherited shell signing key" >&2
+        exit 2
+      fi
+      read -r imported_key || {
+        echo "cast wallet import received no stdin key" >&2
+        exit 2
+      }
+      read -r imported_password || {
+        echo "cast wallet import received no stdin password" >&2
+        exit 2
+      }
+      read -r confirmed_password || {
+        echo "cast wallet import received no stdin password confirmation" >&2
+        exit 2
+      }
+      if [[ "$imported_key" != "$TEST_PRIVATE_KEY" ||
+        -z "$imported_password" ||
+        "$imported_password" != "$confirmed_password" ]]; then
+        echo "cast wallet import received unexpected stdin values" >&2
+        exit 2
+      fi
+      if [[ "$TEST_KEYSTORE_IMPORT_STATUS" -ne 0 ]]; then
+        echo "simulated keystore-import failure: $TEST_PRIVATE_KEY"
+        echo "simulated keystore-import failure: $TEST_PRIVATE_KEY" >&2
+        exit "$TEST_KEYSTORE_IMPORT_STATUS"
+      fi
+      : > "$TEST_KEYSTORE_IMPORT_STDIN_OK"
+      exit 0
+    fi
     if [[ "${2-}" != "address" ]]; then
       echo "Unexpected cast wallet command: $*" >&2
       exit 2
     fi
     if [[ "$TEST_WALLET_ADDRESS_STATUS" -ne 0 ]]; then
-      echo "simulated wallet-address lookup failure: ${SEPOLIA_TEST_WALLET_PRIVATE_KEY-}" >&2
+      echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY"
+      echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY" >&2
       exit "$TEST_WALLET_ADDRESS_STATUS"
     fi
     printf '%s\n' "$TEST_SIGNER"
@@ -94,16 +139,28 @@ case "${1-}" in
     else
       echo "forge test did not inherit signing key" >> "$TEST_CALL_LOG"
     fi
+    if [[ -v SIGNING_PRIVATE_KEY ]]; then
+      echo "forge test inherited shell signing key" >&2
+      exit 2
+    fi
     if [[ "$TEST_FORGE_TEST_STATUS" -ne 0 ]]; then
-      echo "simulated forge test failure: ${SEPOLIA_TEST_WALLET_PRIVATE_KEY-}" >&2
+      echo "simulated forge test failure: no signing key was provided" >&2
     fi
     exit "$TEST_FORGE_TEST_STATUS"
     ;;
   create)
     shift
     printf '%s\n' "$@" > "$TEST_FORGE_CREATE_ARGS_LOG"
+    if [[ -v SEPOLIA_TEST_WALLET_PRIVATE_KEY ]]; then
+      echo "forge create inherited signing key" >&2
+      exit 2
+    fi
+    if [[ -v SIGNING_PRIVATE_KEY ]]; then
+      echo "forge create inherited shell signing key" >&2
+      exit 2
+    fi
     if [[ "$TEST_FORGE_CREATE_STATUS" -ne 0 ]]; then
-      echo "simulated forge create failure: ${SEPOLIA_TEST_WALLET_PRIVATE_KEY-}" >&2
+      echo "simulated forge create failure: $TEST_PRIVATE_KEY" >&2
       exit "$TEST_FORGE_CREATE_STATUS"
     fi
     printf 'Deployer: %s\n' "$TEST_SIGNER"
@@ -127,7 +184,27 @@ case "${1-}" in
 esac
 STUB
 
-chmod +x "$STUB_BIN/cast" "$STUB_BIN/forge"
+cat > "$STUB_BIN/timeout" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf 'timeout %s\n' "$*" >> "$TEST_PROCESS_ARGS_LOG"
+exec "$TEST_REAL_TIMEOUT" "$@"
+STUB
+
+cat > "$STUB_BIN/script" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf 'script %s\n' "$*" >> "$TEST_PROCESS_ARGS_LOG"
+if [[ "${1-}" != "-qefc" || "${3-}" != "/dev/null" ]]; then
+  echo "Unexpected script command: $*" >&2
+  exit 2
+fi
+exec bash -c "$2"
+STUB
+
+chmod +x "$STUB_BIN/cast" "$STUB_BIN/forge" "$STUB_BIN/timeout" "$STUB_BIN/script"
 
 cat > "$STUB_BIN/cat" <<'STUB'
 #!/usr/bin/env bash
@@ -181,7 +258,8 @@ for workflow_binding in \
   'previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}' \
   'name: verified-sepolia-deployment' \
   'path: contracts/deployment-record.json' \
-  'actions: read'; do
+  'actions: read' \
+  'SEPOLIA_TEST_WALLET_PRIVATE_KEY: ${{ secrets.SEPOLIA_TEST_WALLET_PRIVATE_KEY }}'; do
   if ! grep -Fq -- "$workflow_binding" "$WORKFLOW_FILE"; then
     echo "FAIL: the Sepolia workflow is missing output binding: $workflow_binding" >&2
     exit 1
@@ -225,6 +303,7 @@ run_deploy_case() {
   local summary_mode="${TEST_PUBLICATION_SUMMARY_MODE:-file}"
   local output_initial="${TEST_PUBLICATION_OUTPUT_INITIAL:-}"
   local summary_initial="${TEST_PUBLICATION_SUMMARY_INITIAL:-}"
+  local keystore_import_status="${TEST_KEYSTORE_IMPORT_STATUS:-0}"
   local case_dir="$TEMP_DIR/$name"
   local github_output_path="$case_dir/outputs.txt"
   local github_summary_path="$case_dir/summary.md"
@@ -253,7 +332,11 @@ run_deploy_case() {
     GITHUB_SHA=abcdef0123456789abcdef0123456789abcdef01 \
     SEPOLIA_DEPLOYMENT_RECORD="$case_dir/deployment-record.json" \
     TEST_CALL_LOG="$case_dir/calls.log" \
+    TEST_PROCESS_ARGS_LOG="$case_dir/process-args.log" \
+    TEST_KEYSTORE_IMPORT_STDIN_OK="$case_dir/keystore-import-stdin-ok" \
     TEST_FORGE_CREATE_ARGS_LOG="$case_dir/forge-create-args.log" \
+    TEST_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
+    TEST_KEYSTORE_IMPORT_STATUS="$keystore_import_status" \
     TEST_CHAIN_ID="$chain_id" \
     TEST_CHAIN_ID_STATUS="$chain_id_status" \
     TEST_POST_DEPLOY_CHAIN_ID="$post_deploy_chain_id" \
@@ -279,14 +362,39 @@ run_deploy_case() {
     TEST_REAL_CAT="$(command -v cat)" \
     TEST_FAIL_RECORD_SAVE="${TEST_PUBLICATION_FAIL_RECORD_SAVE:-}" \
     TEST_REAL_MV="$(command -v mv)" \
+    TEST_REAL_TIMEOUT="$(command -v timeout)" \
     PATH="$STUB_BIN:$PATH" \
-    "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
+    "$DEPLOY_SCRIPT" > "$case_dir/stdout.log" 2> "$case_dir/stderr.log"; then
     LAST_EXIT_STATUS=0
   else
     LAST_EXIT_STATUS=$?
   fi
 
   LAST_CASE_DIR="$case_dir"
+  cat "$case_dir/stdout.log" "$case_dir/stderr.log" > "$case_dir/output.log"
+  if [[ "$chain_id" == "11155111" && "$chain_id_status" -eq 0 &&
+    "$keystore_import_status" -eq 0 ]] &&
+    [[ ! -e "$case_dir/keystore-import-stdin-ok" ]]; then
+    echo "FAIL: the signing key and generated password were not read from stdin by the keystore import" >&2
+    cat "$case_dir/output.log" >&2
+    exit 1
+  fi
+  for sensitive_file in \
+    "$case_dir/stdout.log" \
+    "$case_dir/stderr.log" \
+    "$case_dir/output.log" \
+    "$case_dir/process-args.log" \
+    "$case_dir/calls.log" \
+    "$case_dir/forge-create-args.log" \
+    "$case_dir/outputs.txt" \
+    "$case_dir/summary.md" \
+    "$case_dir/deployment-record.json"; do
+    if [[ -f "$sensitive_file" ]] && grep -Fq "$TEST_PRIVATE_KEY" "$sensitive_file"; then
+      echo "FAIL: the signing key was exposed in output, process arguments, or a workflow file during $name" >&2
+      echo "File: $sensitive_file" >&2
+      exit 1
+    fi
+  done
   if [[ "$LAST_EXIT_STATUS" -ne 0 ]] &&
     ! cmp -s "$case_dir/expected-existing-outputs.txt" "$case_dir/outputs.txt"; then
     echo "FAIL: workflow outputs changed during a failed deployment: $name" >&2
@@ -333,8 +441,9 @@ assert_invalid_wallet_address_rejected() {
     exit 1
   fi
 
-  if [[ "$(grep -c '^cast ' "$LAST_CASE_DIR/calls.log")" -ne 2 ]] ||
+  if [[ "$(grep -c '^cast ' "$LAST_CASE_DIR/calls.log")" -ne 3 ]] ||
     [[ "$(grep -c '^cast chain-id ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    [[ "$(grep -c '^cast wallet import ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
     [[ "$(grep -c '^cast wallet address ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
     grep -q '^forge ' "$LAST_CASE_DIR/calls.log"; then
     echo "FAIL: deployment checks continued after the $address_description wallet address" >&2
@@ -529,19 +638,26 @@ assert_ordered_calls() {
 }
 
 assert_forge_create_args() {
-  local expected_args=(
-    --rpc-url "$EXPECTED_SEPOLIA_RPC_URL"
-    --private-key "$TEST_PRIVATE_KEY"
-    --broadcast
-    --color never
-    --constructor-args "$EXPECTED_POOL" "$EXPECTED_SWAP_ROUTER_02"
-    AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan
-  )
-  local expected_args_file="$LAST_CASE_DIR/expected-forge-create-args.log"
+  local actual_args=()
+  mapfile -t actual_args < "$LAST_CASE_DIR/forge-create-args.log"
 
-  printf '%s\n' "${expected_args[@]}" > "$expected_args_file"
-  if ! diff -u "$expected_args_file" "$LAST_CASE_DIR/forge-create-args.log"; then
+  if [[ "${#actual_args[@]}" -ne 13 ]] ||
+    [[ "${actual_args[0]-}" != "--rpc-url" ]] ||
+    [[ "${actual_args[1]-}" != "$EXPECTED_SEPOLIA_RPC_URL" ]] ||
+    [[ "${actual_args[2]-}" != "--keystore" ]] ||
+    [[ "${actual_args[3]-}" != */keystores/sepolia-test-wallet ]] ||
+    [[ "${actual_args[4]-}" != "--password-file" ]] ||
+    [[ "${actual_args[5]-}" != */keystore-password ]] ||
+    [[ "${actual_args[6]-}" != "--broadcast" ]] ||
+    [[ "${actual_args[7]-}" != "--color" ]] ||
+    [[ "${actual_args[8]-}" != "never" ]] ||
+    [[ "${actual_args[9]-}" != "--constructor-args" ]] ||
+    [[ "${actual_args[10]-}" != "$EXPECTED_POOL" ]] ||
+    [[ "${actual_args[11]-}" != "$EXPECTED_SWAP_ROUTER_02" ]] ||
+    [[ "${actual_args[12]-}" != "AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan" ]] ||
+    grep -Fxq -- "--private-key" "$LAST_CASE_DIR/forge-create-args.log"; then
     echo "FAIL: forge create did not target the expected Sepolia contract and constructor addresses" >&2
+    cat "$LAST_CASE_DIR/forge-create-args.log" >&2
     exit 1
   fi
 }
@@ -600,6 +716,25 @@ if grep -Fq 'forge test' "$LAST_CASE_DIR/calls.log"; then
 fi
 assert_no_create "wrong-signer check"
 echo "PASS: wrong-signer check stops before preflight and forge create"
+
+KEYSTORE_IMPORT_FAILURE_STATUS=44
+TEST_KEYSTORE_IMPORT_STATUS="$KEYSTORE_IMPORT_FAILURE_STATUS" \
+  run_deploy_case failed-keystore-import 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -ne "$KEYSTORE_IMPORT_FAILURE_STATUS" ]] ||
+  ! grep -Fq 'Refusing deployment: could not prepare the temporary signing keystore.' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed temporary-keystore import was not refused with its status" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq 'cast wallet address' "$LAST_CASE_DIR/calls.log" ||
+  grep -q '^forge ' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: signer lookup or Forge ran after the temporary-keystore import failed" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+assert_no_create "failed temporary-keystore import"
+assert_no_summary "failed temporary-keystore import"
+echo "PASS: a failed temporary-keystore import stops before signer lookup and preflight"
 
 SIMULATED_WALLET_LOOKUP_FAILURE_STATUS=43
 run_deploy_case failed-wallet-lookup 11155111 "$EXPECTED_SIGNER" 0 \
@@ -673,6 +808,7 @@ if [[ "$LAST_EXIT_STATUS" -ne 0 ]]; then
 fi
 assert_ordered_calls \
   'cast chain-id' \
+  'cast wallet import' \
   'cast wallet address' \
   'forge test' \
   'forge create' \
@@ -704,6 +840,7 @@ if [[ "$LAST_EXIT_STATUS" -ne 0 ]]; then
 fi
 assert_ordered_calls \
   'cast chain-id' \
+  'cast wallet import' \
   'cast wallet address' \
   'forge test' \
   'forge create' \
