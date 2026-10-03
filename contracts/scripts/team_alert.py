@@ -27,6 +27,11 @@ WEBHOOK_ERROR = (
 DELIVERY_ERROR = (
     "Failed to deliver the alert; webhook details were withheld."
 )
+PROVIDER_SUCCESS_RESPONSES = {
+    "slack": (200, b"ok"),
+    "discord": (204, b""),
+    "teams": (200, b"1"),
+}
 MEASUREMENT_FIELDS = (
     "block_number",
     "quote_link_per_dai",
@@ -358,7 +363,7 @@ def build_recovery_payload(provider, measurement_at, run_url):
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
-def deliver_webhook(webhook_url, payload_path):
+def deliver_webhook(provider, webhook_url, payload_path):
     """Send a prepared alert, reporting failures without exposing endpoint details."""
     try:
         with open(payload_path, "rb") as payload_file:
@@ -370,8 +375,12 @@ def deliver_webhook(webhook_url, payload_path):
             method="POST",
         )
         opener = build_opener(_NoRedirectHandler())
-        with opener.open(request, timeout=20):
-            pass
+        with opener.open(request, timeout=20) as response:
+            expected_status, expected_body = PROVIDER_SUCCESS_RESPONSES[provider]
+            if response.getcode() != expected_status:
+                raise ValueError("The provider did not acknowledge the alert.")
+            if response.read(len(expected_body) + 1) != expected_body:
+                raise ValueError("The provider did not acknowledge the alert.")
     except (
         HTTPError,
         URLError,
@@ -445,7 +454,7 @@ def main():
         ):
             parser.error("--send requires --input and cannot be combined with --output")
         try:
-            validate_configuration(
+            provider = validate_configuration(
                 os.environ.get("TEAM_ALERT_PROVIDER"),
                 os.environ.get("TEAM_ALERT_WEBHOOK_URL"),
             )
@@ -453,6 +462,7 @@ def main():
             print(str(error), file=sys.stderr)
             return 2
         return 0 if deliver_webhook(
+            provider,
             os.environ["TEAM_ALERT_WEBHOOK_URL"],
             args.input,
         ) else 1

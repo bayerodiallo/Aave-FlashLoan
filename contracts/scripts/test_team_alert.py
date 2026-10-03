@@ -621,7 +621,7 @@ class TeamAlertDeliveryTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def run_send(self):
+    def run_send(self, provider="slack"):
         with patch(
             "sys.argv",
             ["team_alert.py", "--send", "--input", str(self.payload_path)],
@@ -629,7 +629,7 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             with patch.dict(
                 os.environ,
                 {
-                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_PROVIDER": provider,
                     "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
                 },
             ):
@@ -754,8 +754,84 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 )
                 self.assertNotIn(WEBHOOK_URL, stdout.getvalue() + stderr.getvalue())
 
-    def test_successful_delivery_is_quiet(self):
+    def test_each_provider_success_acknowledgement_is_quiet(self):
+        expected_responses = {
+            "slack": (200, b"ok"),
+            "discord": (204, b""),
+            "teams": (200, b"1"),
+        }
+        for provider, (status, body) in expected_responses.items():
+            with self.subTest(provider=provider):
+                response = Mock()
+                response.getcode.return_value = status
+                response.read.return_value = body
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                stdout = StringIO()
+                stderr = StringIO()
+                opener = Mock()
+                opener.open.return_value = response
+                with patch(
+                    "team_alert.build_opener",
+                    return_value=opener,
+                ) as mocked_build_opener:
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = self.run_send(provider)
+
+                self.assertEqual(result, 0)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), "")
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.full_url, WEBHOOK_URL)
+                self.assertEqual(request.method, "POST")
+                self.assertEqual(request.data, b'{"text":"test alert"}')
+                self.assertEqual(opener.open.call_args.kwargs["timeout"], 20)
+                self.assertIsInstance(
+                    mocked_build_opener.call_args.args[0],
+                    HTTPRedirectHandler,
+                )
+                response.read.assert_called_once_with(len(body) + 1)
+
+    def test_provider_rejections_fail_generically_without_webhook_details(self):
+        rejected_responses = (
+            ("slack", 200, b"not_ok"),
+            ("slack", 202, b"ok"),
+            ("discord", 204, b"rejected"),
+            ("discord", 200, b'{"message":"rejected"}'),
+            ("teams", 200, b"0"),
+            ("teams", 202, b"1"),
+        )
+        for provider, status, body in rejected_responses:
+            with self.subTest(provider=provider, status=status, body=body):
+                response = Mock()
+                response.getcode.return_value = status
+                response.read.return_value = body
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                stdout = StringIO()
+                stderr = StringIO()
+                opener = Mock()
+                opener.open.return_value = response
+
+                with patch(
+                    "team_alert.build_opener",
+                    return_value=opener,
+                ):
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = self.run_send(provider)
+
+                self.assertEqual(result, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(
+                    stderr.getvalue().strip(),
+                    "Failed to deliver the alert; webhook details were withheld.",
+                )
+                self.assertNotIn(WEBHOOK_URL, stdout.getvalue() + stderr.getvalue())
+
+    def test_successful_delivery_request_is_quiet(self):
         response = Mock()
+        response.getcode.return_value = 200
+        response.read.return_value = b"ok"
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
         stdout = StringIO()
@@ -781,7 +857,7 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             mocked_build_opener.call_args.args[0],
             HTTPRedirectHandler,
         )
-        response.read.assert_not_called()
+        response.read.assert_called_once_with(3)
 
 
 if __name__ == "__main__":
