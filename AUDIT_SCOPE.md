@@ -62,14 +62,24 @@ and test commands are documented in the
 [contract audit scope](contracts/AUDIT_SCOPE.md). The repository's API server
 and design mockup artifact are not part of this smart-contract review.
 
-## Verification boundary
+## Foundry verification on the target revision
 
-The verification snapshot in the [contract audit scope](contracts/AUDIT_SCOPE.md)
-and [preparation report](contracts/AUDIT_PREPARATION_REPORT.html) is for
-`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`, earlier than the source revision
-under review. Treat those results as historical evidence only. Before review,
-identify and pin the exact revision to audit, then rerun the relevant tests
-against it. Passing tests do not prove the listed security properties.
+On 2026-10-03, `forge test --use "$(command -v solc)" --offline` ran in an
+isolated detached worktree pinned to
+`dd17568bdcd1af43d31e4f16f1d96a629354e6cc` (`dd17568`). Result: **11 passed,
+2 failed, 13 total, 0 skipped**. All 8 mock-based unit tests passed, as did 3
+non-RPC checks in the Sepolia integration suite.
+
+These two integration tests failed because `SEPOLIA_RPC_URL` was not set:
+
+- `testCurrentSepoliaPoolQuoteMeetsMinimum()`
+- `testRealSwapRouter02RouteAndAavePositionAccounting()`
+
+The RPC-dependent checks remain incomplete. **Do not proceed to an audit until
+both tests pass** with a suitable archive-capable Sepolia RPC URL. The broader
+operational checks in the linked report are historical results from commit
+`80e4d7f`; they were not rerun on `dd17568`. No wallet key was read and no
+transaction was signed or broadcast.
 
 For reproducible commands, external trust assumptions, and the full review
 checklist, see [`contracts/AUDIT_SCOPE.md`](contracts/AUDIT_SCOPE.md). The

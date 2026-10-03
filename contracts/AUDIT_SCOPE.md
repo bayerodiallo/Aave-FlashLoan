@@ -12,35 +12,52 @@ remains blocked until an independent audit and remediation review are complete.
 
 ## Current verification snapshot
 
-Verified on 2026-10-02 against commit
-`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`. The Solidity contract sources
-remain unchanged from the user-supplied commit
-`e1af59756e3802c1e7576fa0fc4785aaab2f1cf2`:
+### Foundry run on the target revision
 
-- 8 offline Solidity unit tests passed.
-- 5 Sepolia integration tests passed, including the pinned historical Aave /
-  SwapRouter02 regression and the current-block liquidity/quote check.
-- The current-block read-only check observed block `11831231`, active liquidity
+On 2026-10-03, `forge test --use "$(command -v solc)" --offline` was run in an
+isolated detached worktree at the exact target commit
+`dd17568bdcd1af43d31e4f16f1d96a629354e6cc`. Compilation with Solidity 0.8.28
+succeeded.
+
+- **11 passed, 2 failed, 13 total, 0 skipped.**
+- All 8 offline mock-based unit tests passed.
+- Three non-RPC checks in the Sepolia integration suite passed.
+- The following integration tests failed while reading the missing
+  `SEPOLIA_RPC_URL` environment variable:
+  - `testCurrentSepoliaPoolQuoteMeetsMinimum()`
+  - `testRealSwapRouter02RouteAndAavePositionAccounting()`
+- The RPC-dependent integration verification is incomplete. Do not proceed to
+  an independent audit until both tests are rerun successfully with a suitable
+  archive-capable Sepolia RPC URL. No wallet key was read, and no transaction
+  was signed or broadcast.
+
+### Historical checks from commit 80e4d7f
+
+The other results below were recorded on 2026-10-02 against
+`80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c`; they were not rerun on `dd17568`
+and must not be treated as current verification:
+
+- 8 offline Solidity unit tests and 5 Sepolia integration tests passed on that
+  earlier revision.
+- The read-only live check observed block `11831231`, active liquidity
   `4092621011472362846694`, and `0.387834796591938661 LINK` for 1 DAI, above
   the configured `0.3 LINK` minimum.
-- 25 deployment-guard tests passed.
-- 33 Python monitoring and alert tests passed (6 history/recording, 10 workflow,
-  17 alert tests).
-- Bash syntax checks passed. No key was read and no transaction was signed or
-  broadcast during these checks.
-- Repository-wide automated scans reported 0 SAST findings and 0 HoundDog
-  findings. The dependency audit reported 2 high and 2 moderate advisories in
-  dev-only dependencies of `@workspace/api-spec` (`brace-expansion@5.0.9` and
-  `fast-uri@3.1.7`); these are not dependencies of the Solidity contract.
-- The local `actionlint` binary is not installed, so the workflow validator
-  itself was not run locally. Its workflow-test suite passed.
-- No independent specialist audit, Solidity-specific analyzer, fuzz campaign,
-  or formal verification was completed. This handoff remains unaudited.
+- 25 deployment-guard tests and 33 Python monitoring and alert tests passed
+  (6 history/recording, 10 workflow, 17 alert tests).
+- Bash syntax checks passed. Repository-wide scans reported 0 SAST and 0
+  HoundDog findings. The dependency audit reported 2 high and 2 moderate
+  advisories in dev-only dependencies of `@workspace/api-spec`
+  (`brace-expansion@5.0.9` and `fast-uri@3.1.7`); these are not dependencies of
+  the Solidity contract.
+- Local `actionlint` was unavailable; its workflow-test suite passed.
+
+No independent specialist audit, Solidity-specific analyzer, fuzz campaign, or
+formal verification has been completed. This handoff remains unaudited.
 
 The earlier live-check failure was traced to a custom Foundry console call
-after reading pool liquidity. Metrics now use named Foundry log events; the
-current quote test reaches QuoterV2 and passes. The live measurement is a
-point-in-time observation, not a guarantee of future pool liquidity or price.
+after reading pool liquidity. Metrics now use named Foundry log events. The
+quote result cited above is a historical point-in-time observation, not a
+guarantee of future pool liquidity or price.
 
 ## Scope
 
