@@ -24,7 +24,7 @@ if [[ "$CHAIN_ID" != "11155111" ]]; then
 fi
 
 if DEPLOYER="$(
-  cast wallet address --private-key "$SEPOLIA_TEST_WALLET_PRIVATE_KEY" |
+  cast wallet address --private-key "$SEPOLIA_TEST_WALLET_PRIVATE_KEY" 2>/dev/null |
     tr '[:upper:]' '[:lower:]'
 )"; then
   :

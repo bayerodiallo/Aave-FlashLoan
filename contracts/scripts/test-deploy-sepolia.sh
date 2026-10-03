@@ -36,7 +36,7 @@ case "${1-}" in
       exit 2
     fi
     if [[ "$TEST_WALLET_ADDRESS_STATUS" -ne 0 ]]; then
-      echo "simulated wallet-address lookup failure" >&2
+      echo "simulated wallet-address lookup failure: $TEST_WALLET_FAILURE_OUTPUT" >&2
       exit "$TEST_WALLET_ADDRESS_STATUS"
     fi
     printf '%s\n' "$TEST_SIGNER"
@@ -192,6 +192,7 @@ run_deploy_case() {
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
     TEST_FORGE_FAILURE_OUTPUT="$TEST_PRIVATE_KEY" \
+    TEST_WALLET_FAILURE_OUTPUT="$TEST_PRIVATE_KEY" \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     GITHUB_OUTPUT="$case_dir/outputs.txt" \
     GITHUB_RUN_ID=4242 \
@@ -540,10 +541,14 @@ run_deploy_case failed-wallet-lookup 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 valid \
   "$SIMULATED_WALLET_LOOKUP_FAILURE_STATUS"
 if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_WALLET_LOOKUP_FAILURE_STATUS" ]] ||
-  ! grep -Fq 'simulated wallet-address lookup failure' "$LAST_CASE_DIR/output.log" ||
   ! grep -Fq "Refusing deployment: could not check the designated Sepolia test wallet (lookup exited with status $SIMULATED_WALLET_LOOKUP_FAILURE_STATUS)." "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: a failed wallet-address lookup did not refuse deployment with its status" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/summary.md"; then
+  echo "FAIL: the signing key was exposed in failed wallet lookup output or summary" >&2
   exit 1
 fi
 if ! grep -Fq 'cast wallet address' "$LAST_CASE_DIR/calls.log" ||
