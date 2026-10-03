@@ -11,7 +11,13 @@ EXPECTED_TEST_WALLET="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
 POOL="0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951"
 SWAP_ROUTER_02="0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
 
-CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"
+if CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"; then
+  :
+else
+  CHAIN_ID_STATUS=$?
+  echo "Refusing deployment: could not read the initial RPC chain ID (lookup exited with status $CHAIN_ID_STATUS)." >&2
+  exit "$CHAIN_ID_STATUS"
+fi
 if [[ "$CHAIN_ID" != "11155111" ]]; then
   echo "Refusing deployment: RPC chain ID is $CHAIN_ID, expected Sepolia (11155111)." >&2
   exit 1

@@ -492,13 +492,16 @@ run_deploy_case failed-chain-id-request 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
   "$SIMULATED_CHAIN_ID_FAILURE_STATUS"
 if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_CHAIN_ID_FAILURE_STATUS" ]] ||
-  ! grep -Fq 'simulated chain-id RPC failure' "$LAST_CASE_DIR/output.log"; then
+  ! grep -Fq 'simulated chain-id RPC failure' "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq "Refusing deployment: could not read the initial RPC chain ID (lookup exited with status $SIMULATED_CHAIN_ID_FAILURE_STATUS)." "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: a failed initial chain-ID request did not preserve its status" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
 if [[ "$(grep -c '^cast chain-id' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
-  grep -Eq '^(cast wallet|forge) ' "$LAST_CASE_DIR/calls.log"; then
+  grep -Eq '^(cast wallet|forge) ' "$LAST_CASE_DIR/calls.log" ||
+  grep -Fq 'Preflight passed.' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'forge create' "$LAST_CASE_DIR/calls.log"; then
   echo "FAIL: signer lookup or Forge ran after the initial chain-ID request failed" >&2
   cat "$LAST_CASE_DIR/calls.log" >&2
   exit 1
