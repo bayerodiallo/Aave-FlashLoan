@@ -247,6 +247,35 @@ assert_no_summary() {
   fi
 }
 
+assert_invalid_wallet_address_rejected() {
+  local address_description="$1"
+
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq 'Refusing deployment: signer is not the designated Sepolia test wallet.' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: the $address_description wallet address was not refused" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if [[ "$(grep -c '^cast ' "$LAST_CASE_DIR/calls.log")" -ne 2 ]] ||
+    [[ "$(grep -c '^cast chain-id ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    [[ "$(grep -c '^cast wallet address ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    grep -q '^forge ' "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: deployment checks continued after the $address_description wallet address" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+
+  if grep -Fq 'Preflight passed.' "$LAST_CASE_DIR/output.log" ||
+    grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: deployment success was reported after the $address_description wallet address" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  assert_no_summary "the $address_description wallet address"
+}
+
 assert_incomplete_forge_output_rejected() {
   local omitted_field="$1"
   local expected_error='Deployment failed verification: forge create did not report a contract address and transaction hash.'
@@ -518,6 +547,15 @@ if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
 fi
 assert_no_summary "a failed wallet-address lookup"
 echo "PASS: a failed wallet-address lookup stops before preflight and forge create"
+
+run_deploy_case empty-wallet-address 11155111 "" 0
+assert_invalid_wallet_address_rejected "empty"
+echo "PASS: an empty successful wallet-address response stops before preflight and forge create"
+
+MALFORMED_WALLET_ADDRESS="not-an-ethereum-address"
+run_deploy_case malformed-wallet-address 11155111 "$MALFORMED_WALLET_ADDRESS" 0
+assert_invalid_wallet_address_rejected "malformed"
+echo "PASS: a malformed successful wallet-address response stops before preflight and forge create"
 
 run_deploy_case failed-preflight 11155111 "$EXPECTED_SIGNER" 23
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]]; then
