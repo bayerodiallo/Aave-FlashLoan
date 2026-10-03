@@ -102,8 +102,14 @@ case "${1-}" in
     if [[ "$TEST_OMIT_DEPLOYED_ADDRESS" != "1" ]]; then
       printf 'Deployed to: %s\n' "$TEST_DEPLOYED_ADDRESS"
     fi
+    if [[ -n "$TEST_EXTRA_DEPLOYED_ADDRESS" ]]; then
+      printf 'Deployed to: %s\n' "$TEST_EXTRA_DEPLOYED_ADDRESS"
+    fi
     if [[ "$TEST_OMIT_TRANSACTION_HASH" != "1" ]]; then
       printf 'Transaction hash: %s\n' "$TEST_TRANSACTION_HASH"
+    fi
+    if [[ -n "$TEST_EXTRA_TRANSACTION_HASH" ]]; then
+      printf 'Transaction hash: %s\n' "$TEST_EXTRA_TRANSACTION_HASH"
     fi
     ;;
   *)
@@ -173,6 +179,8 @@ run_deploy_case() {
   local transaction_hash="${18:-$EXPECTED_TRANSACTION_HASH}"
   local post_deploy_chain_id_status="${19:-0}"
   local receipt_transaction_hash="${20:-$EXPECTED_TRANSACTION_HASH}"
+  local extra_deployed_address="${21:-}"
+  local extra_transaction_hash="${22:-}"
   local case_dir="$TEMP_DIR/$name"
   mkdir -p "$case_dir"
   : > "$case_dir/summary.md"
@@ -204,6 +212,8 @@ run_deploy_case() {
     TEST_RECEIPT_TRANSACTION_HASH="$receipt_transaction_hash" \
     TEST_DEPLOYED_ADDRESS="$deployed_address" \
     TEST_TRANSACTION_HASH="$transaction_hash" \
+    TEST_EXTRA_DEPLOYED_ADDRESS="$extra_deployed_address" \
+    TEST_EXTRA_TRANSACTION_HASH="$extra_transaction_hash" \
     TEST_RUNTIME_CODE="$runtime_code" \
     TEST_FORGE_CREATE_STATUS="$forge_create_status" \
     TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
@@ -684,6 +694,24 @@ run_deploy_case malformed-forge-transaction-hash 11155111 "$EXPECTED_SIGNER" 0 \
 assert_invalid_forge_metadata_rejected "transaction hash" \
   'Deployment failed verification: forge create did not report a valid transaction hash.'
 echo "PASS: malformed Forge transaction hash fails before post-deployment RPC checks"
+
+CONFLICTING_DEPLOYED_ADDRESS="0xabcdef0123456789abcdef0123456789abcdef01"
+run_deploy_case conflicting-forge-address 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
+  0 valid 0 "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" 0 \
+  "$EXPECTED_TRANSACTION_HASH" "$CONFLICTING_DEPLOYED_ADDRESS"
+assert_invalid_forge_metadata_rejected "conflicting contract addresses" \
+  'Deployment failed verification: forge create reported conflicting contract addresses.'
+echo "PASS: conflicting Forge contract addresses fail before post-deployment RPC checks"
+
+CONFLICTING_TRANSACTION_HASH="0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+run_deploy_case conflicting-forge-transaction-hash 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
+  0 valid 0 "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" 0 \
+  "$EXPECTED_TRANSACTION_HASH" "" "$CONFLICTING_TRANSACTION_HASH"
+assert_invalid_forge_metadata_rejected "conflicting transaction hashes" \
+  'Deployment failed verification: forge create reported conflicting transaction hashes.'
+echo "PASS: conflicting Forge transaction hashes fail before post-deployment RPC checks"
 
 run_deploy_case missing-receipt 11155111 "$EXPECTED_SIGNER" 0 missing
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||

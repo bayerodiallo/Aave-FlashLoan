@@ -71,19 +71,31 @@ else
   exit "$DEPLOY_STATUS"
 fi
 
-DEPLOYED_ADDRESS="$(
-  sed -n 's/^Deployed to: //p' <<< "$DEPLOY_OUTPUT" |
-    tail -n 1
-)"
-TRANSACTION_HASH="$(
-  sed -n 's/^Transaction hash: //p' <<< "$DEPLOY_OUTPUT" |
-    tail -n 1
-)"
-if ! grep -q '^Deployed to:' <<< "$DEPLOY_OUTPUT" ||
-  ! grep -q '^Transaction hash:' <<< "$DEPLOY_OUTPUT"; then
+mapfile -t DEPLOYED_ADDRESSES < <(
+  sed -n 's/^Deployed to: //p' <<< "$DEPLOY_OUTPUT"
+)
+mapfile -t TRANSACTION_HASHES < <(
+  sed -n 's/^Transaction hash: //p' <<< "$DEPLOY_OUTPUT"
+)
+if [[ "${#DEPLOYED_ADDRESSES[@]}" -eq 0 ||
+  "${#TRANSACTION_HASHES[@]}" -eq 0 ]]; then
   echo "Deployment failed verification: forge create did not report a contract address and transaction hash." >&2
   exit 1
 fi
+DEPLOYED_ADDRESS="${DEPLOYED_ADDRESSES[0]}"
+for CANDIDATE_ADDRESS in "${DEPLOYED_ADDRESSES[@]}"; do
+  if [[ "${CANDIDATE_ADDRESS,,}" != "${DEPLOYED_ADDRESS,,}" ]]; then
+    echo "Deployment failed verification: forge create reported conflicting contract addresses." >&2
+    exit 1
+  fi
+done
+TRANSACTION_HASH="${TRANSACTION_HASHES[0]}"
+for CANDIDATE_TRANSACTION_HASH in "${TRANSACTION_HASHES[@]}"; do
+  if [[ "${CANDIDATE_TRANSACTION_HASH,,}" != "${TRANSACTION_HASH,,}" ]]; then
+    echo "Deployment failed verification: forge create reported conflicting transaction hashes." >&2
+    exit 1
+  fi
+done
 if [[ ! "$DEPLOYED_ADDRESS" =~ ^0x[[:xdigit:]]{40}$ ]]; then
   echo "Deployment failed verification: forge create did not report a valid contract address." >&2
   exit 1
