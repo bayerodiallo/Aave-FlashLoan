@@ -10,6 +10,7 @@ import math
 import os
 import socket
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -27,6 +28,8 @@ WEBHOOK_ERROR = (
 DELIVERY_ERROR = (
     "Failed to deliver the alert; webhook details were withheld."
 )
+DELIVERY_MAX_ATTEMPTS = 3
+DELIVERY_RETRY_DELAY_SECONDS = 0.25
 PROVIDER_SUCCESS_RESPONSES = {
     "slack": (200, b"ok"),
     "discord": (204, b""),
@@ -375,12 +378,6 @@ def deliver_webhook(provider, webhook_url, payload_path):
             method="POST",
         )
         opener = build_opener(_NoRedirectHandler())
-        with opener.open(request, timeout=20) as response:
-            expected_status, expected_body = PROVIDER_SUCCESS_RESPONSES[provider]
-            if response.getcode() != expected_status:
-                raise ValueError("The provider did not acknowledge the alert.")
-            if response.read(len(expected_body) + 1) != expected_body:
-                raise ValueError("The provider did not acknowledge the alert.")
     except (
         HTTPError,
         URLError,
@@ -392,7 +389,52 @@ def deliver_webhook(provider, webhook_url, payload_path):
     ):
         print(DELIVERY_ERROR, file=sys.stderr)
         return False
-    return True
+
+    for attempt in range(DELIVERY_MAX_ATTEMPTS):
+        try:
+            response = opener.open(request, timeout=20)
+        except (
+            HTTPError,
+            URLError,
+            TimeoutError,
+            socket.timeout,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ) as error:
+            reason = error.reason if isinstance(error, URLError) else error
+            retryable_before_delivery = (
+                not isinstance(error, HTTPError)
+                and isinstance(reason, (socket.gaierror, ConnectionRefusedError))
+            )
+            if retryable_before_delivery and attempt + 1 < DELIVERY_MAX_ATTEMPTS:
+                time.sleep(DELIVERY_RETRY_DELAY_SECONDS * (attempt + 1))
+                continue
+            print(DELIVERY_ERROR, file=sys.stderr)
+            return False
+
+        try:
+            with response:
+                expected_status, expected_body = PROVIDER_SUCCESS_RESPONSES[provider]
+                if response.getcode() != expected_status:
+                    raise ValueError("The provider did not acknowledge the alert.")
+                if response.read(len(expected_body) + 1) != expected_body:
+                    raise ValueError("The provider did not acknowledge the alert.")
+        except (
+            HTTPError,
+            URLError,
+            TimeoutError,
+            socket.timeout,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ):
+            print(DELIVERY_ERROR, file=sys.stderr)
+            return False
+        return True
+
+    print(DELIVERY_ERROR, file=sys.stderr)
+    return False
 
 
 def main():

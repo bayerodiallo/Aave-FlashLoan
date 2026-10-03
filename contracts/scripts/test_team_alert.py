@@ -646,10 +646,12 @@ class TeamAlertDeliveryTests(unittest.TestCase):
         stderr = StringIO()
         with patch("team_alert.build_opener") as mocked_build_opener:
             mocked_build_opener.return_value.open.side_effect = http_error
-            with redirect_stderr(stderr):
+            with patch("team_alert.time.sleep") as sleep, redirect_stderr(stderr):
                 result = self.run_send()
 
         self.assertEqual(result, 1)
+        mocked_build_opener.return_value.open.assert_called_once()
+        sleep.assert_not_called()
         self.assertEqual(stderr.getvalue().strip(), (
             "Failed to deliver the alert; webhook details were withheld."
         ))
@@ -701,7 +703,7 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 )
                 opener.open.assert_called_once()
 
-    def test_timeout_fails_with_generic_output_and_no_webhook_url(self):
+    def test_timeout_fails_without_retry_with_generic_output_and_no_webhook_url(self):
         stderr = StringIO()
         with patch(
             "team_alert.build_opener"
@@ -709,7 +711,7 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             mocked_build_opener.return_value.open.side_effect = TimeoutError(
                 f"timed out connecting to {WEBHOOK_URL}"
             )
-            with redirect_stderr(stderr):
+            with patch("team_alert.time.sleep") as sleep, redirect_stderr(stderr):
                 result = self.run_send()
 
         self.assertEqual(result, 1)
@@ -717,8 +719,30 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             "Failed to deliver the alert; webhook details were withheld."
         ))
         self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+        mocked_build_opener.return_value.open.assert_called_once()
+        sleep.assert_not_called()
 
-    def test_connection_and_dns_failures_are_generic_and_fail_delivery(self):
+    def test_connection_reset_fails_without_retry(self):
+        opener = Mock()
+        opener.open.side_effect = URLError(
+            ConnectionResetError(104, f"Connection reset by peer: {WEBHOOK_URL}")
+        )
+        stderr = StringIO()
+        with patch("team_alert.build_opener", return_value=opener), patch(
+            "team_alert.time.sleep"
+        ) as sleep, redirect_stderr(stderr):
+            result = self.run_send()
+
+        self.assertEqual(result, 1)
+        opener.open.assert_called_once()
+        sleep.assert_not_called()
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            "Failed to deliver the alert; webhook details were withheld.",
+        )
+        self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+
+    def test_connection_and_dns_failures_retry_then_fail_generically(self):
         failures = (
             (
                 "connection refused",
@@ -743,16 +767,65 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 stderr = StringIO()
                 with patch("team_alert.build_opener") as mocked_build_opener:
                     mocked_build_opener.return_value.open.side_effect = failure
-                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                    with patch("team_alert.time.sleep") as sleep, redirect_stdout(
+                        stdout
+                    ), redirect_stderr(stderr):
                         result = self.run_send()
 
                 self.assertEqual(result, 1)
+                self.assertEqual(mocked_build_opener.return_value.open.call_count, 3)
+                self.assertEqual(sleep.call_count, 2)
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertEqual(
                     stderr.getvalue().strip(),
                     "Failed to deliver the alert; webhook details were withheld.",
                 )
                 self.assertNotIn(WEBHOOK_URL, stdout.getvalue() + stderr.getvalue())
+
+    def test_connection_and_dns_failures_can_recover_on_a_later_attempt(self):
+        failures = (
+            (
+                "connection refused",
+                URLError(
+                    ConnectionRefusedError(
+                        111, f"Connection refused for {WEBHOOK_URL}"
+                    )
+                ),
+            ),
+            (
+                "DNS lookup failed",
+                URLError(
+                    socket.gaierror(
+                        -2, f"Name or service not known: {WEBHOOK_URL}"
+                    )
+                ),
+            ),
+        )
+        for failure_name, failure in failures:
+            with self.subTest(failure=failure_name):
+                response = Mock()
+                response.getcode.return_value = 200
+                response.read.return_value = b"ok"
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                opener = Mock()
+                opener.open.side_effect = [failure, response]
+                stdout = StringIO()
+                stderr = StringIO()
+
+                with patch(
+                    "team_alert.build_opener",
+                    return_value=opener,
+                ), patch("team_alert.time.sleep") as sleep, redirect_stdout(
+                    stdout
+                ), redirect_stderr(stderr):
+                    result = self.run_send()
+
+                self.assertEqual(result, 0)
+                self.assertEqual(opener.open.call_count, 2)
+                sleep.assert_called_once_with(0.25)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), "")
 
     def test_each_provider_success_acknowledgement_is_quiet(self):
         expected_responses = {
