@@ -60,6 +60,11 @@ case "${1-}" in
         "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_ADDRESS"
       exit 0
     fi
+    if [[ "$TEST_RECEIPT_STATUS" == "1" ]]; then
+      printf '{"transactionHash":"%s","status":1,"contractAddress":"%s"}\n' \
+        "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_ADDRESS"
+      exit 0
+    fi
     printf '{"transactionHash":"%s","status":"%s","contractAddress":"%s"}\n' \
       "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
     ;;
@@ -556,6 +561,29 @@ if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log"; then
 fi
 echo "PASS: successful deployment requires a confirmed receipt and runtime code"
 echo "PASS: verified deployment metadata is recorded without signing keys"
+
+run_deploy_case successful-numeric-receipt-status 11155111 "$EXPECTED_SIGNER" 0 \
+  success 1
+if [[ "$LAST_EXIT_STATUS" -ne 0 ]]; then
+  echo "FAIL: a successful receipt with numeric status 1 did not complete" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_ordered_calls \
+  'cast chain-id' \
+  'cast wallet address' \
+  'forge test' \
+  'forge create' \
+  'cast chain-id' \
+  'cast receipt' \
+  'cast code'
+assert_verified_summary
+if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: numeric receipt status 1 did not produce a verified deployment" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: a numeric receipt status of 1 reaches runtime-code verification and produces a verified summary"
 
 SIMULATED_CREATE_FAILURE_STATUS=37
 run_deploy_case failed-create 11155111 "$EXPECTED_SIGNER" 0 \
