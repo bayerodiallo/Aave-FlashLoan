@@ -140,8 +140,7 @@ if ! RUNTIME_CODE="$(cast code "$RECEIPT_ADDRESS" --rpc-url "$SEPOLIA_RPC_URL" 2
   echo "Deployment failed verification: could not read runtime code for $RECEIPT_ADDRESS." >&2
   exit 1
 fi
-if [[ ! "$RUNTIME_CODE" =~ ^0x[[:xdigit:]]+$ ]] ||
-  [[ "${RUNTIME_CODE,,}" == "0x" ]]; then
+if [[ ! "$RUNTIME_CODE" =~ ^0x([[:xdigit:]]{2})+$ ]]; then
   echo "Deployment failed verification: no runtime code exists at $RECEIPT_ADDRESS on Sepolia." >&2
   exit 1
 fi

@@ -780,6 +780,19 @@ fi
 assert_no_summary "missing runtime code"
 echo "PASS: missing runtime code fails verification"
 
+run_deploy_case valid-even-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000
+if [[ "$LAST_EXIT_STATUS" -ne 0 ]] ||
+  ! grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: valid even-length runtime code was rejected" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_verified_outputs
+assert_verified_summary
+assert_verified_record
+echo "PASS: valid even-length runtime code confirms the deployment"
+
 run_deploy_case malformed-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0xnot-hex
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
@@ -800,6 +813,27 @@ if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
 fi
 assert_no_summary "malformed runtime code"
 echo "PASS: malformed runtime code fails verification without workflow outputs or a success summary"
+
+run_deploy_case odd-length-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 0xabc
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'no runtime code exists' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: odd-length runtime code was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if ! grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: the odd-length runtime-code response was not exercised" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: deployment success was reported after receiving odd-length runtime code" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "odd-length runtime code"
+echo "PASS: odd-length runtime code fails verification without workflow outputs or a success summary"
 
 SIMULATED_RUNTIME_CODE_FAILURE_STATUS=42
 run_deploy_case failed-runtime-code-request 11155111 "$EXPECTED_SIGNER" 0 \
