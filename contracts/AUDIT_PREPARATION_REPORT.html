@@ -122,9 +122,9 @@
         <h1>Rapport de préparation à l’audit</h1>
         <p><strong>Contrat :</strong> Aave V3 leveraged-collateral flash-loan prototype</p>
         <p class="meta">
-          État examiné : branche <code>main</code>, révision
-          <code>80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c</code> ·
-          2 octobre 2026 · Solidity 0.8.28
+          Révision Foundry testée :
+          <code>dd17568bdcd1af43d31e4f16f1d96a629354e6cc</code>
+          (worktree détaché) · 3 octobre 2026 · Solidity 0.8.28
         </p>
       </header>
 
@@ -142,18 +142,21 @@
       <section>
         <h2>Résumé</h2>
         <p>
-          La révision examinée est <code>80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c</code>.
-          Les sources Solidity restent identiques à celles du commit fourni
-          <code>e1af59756e3802c1e7576fa0fc4785aaab2f1cf2</code>.
-          Les 8 tests Foundry mockés, les 5 tests d’intégration Sepolia, les 25
-          garde-fous de déploiement et les 33 tests Python de monitoring et
-          d’alertes passent. Le contrôle live et la régression historique passent
-          tous deux. Cela ne constitue pas un audit spécialisé : aucun rapport
-          indépendant n’a été produit pour cette révision.
+          Les tests Foundry ont été lancés sur la révision exacte
+          <code>dd17568bdcd1af43d31e4f16f1d96a629354e6cc</code> :
+          <strong>11 réussis, 2 échoués sur 13</strong>. Les 8 tests unitaires
+          mockés passent; trois contrôles d’intégration passent. Deux tests
+          d’intégration s’arrêtent faute de variable
+          <code>SEPOLIA_RPC_URL</code>. La vérification RPC reste incomplète et
+          l’audit ne doit pas commencer avant que ces deux tests passent.
+          Les résultats des tests opérationnels et scanners ci-dessous sont
+          historiques : ils ont été relevés sur
+          <code>80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c</code>, pas sur
+          <code>dd17568</code>.
         </p>
         <p>
-          <span class="badge green">Blocage précédent résolu</span>
-          Le contrôle live Sepolia s’est terminé au bloc
+          <span class="badge">Mesure historique — 80e4d7f</span>
+          Le contrôle live Sepolia précédent s’est terminé au bloc
           <code>11831231</code> : liquidité active
           <code>4092621011472362846694</code> et quote de
           <code>0.387834796591938661 LINK</code> pour 1 DAI, au-dessus du seuil
@@ -198,8 +201,9 @@
             appliquée dans le cadre de cette revue.
           </li>
           <li>
-            <strong>Actionlint :</strong> non exécuté localement, car le binaire
-            n’est pas installé; les tests de configuration du workflow passent.
+            <strong>Actionlint :</strong> non exécuté lors de l’ancien contrôle
+            sur <code>80e4d7f</code>, car le binaire n’était pas installé; les
+            tests de configuration du workflow passaient alors.
           </li>
         </ul>
       </section>
@@ -208,25 +212,27 @@
         <h2>Constats à remettre à l’auditeur</h2>
 
         <article class="finding resolved">
-          <span class="badge green">PRE-01 · Résolu et revérifié</span>
+          <span class="badge">PRE-01 · Résultat historique — 80e4d7f</span>
           <h3>Le contrôle live Sepolia termine maintenant la lecture du quote</h3>
           <p>
-            La cause confirmée était l’appel direct à une interface console
-            personnalisée après la lecture de liquidité. Les métriques utilisent
-            désormais les événements Foundry <code>log_named_uint</code>, puis
-            le test atteint QuoterV2 et vérifie le seuil.
+            Lors des vérifications précédentes, la cause confirmée était l’appel
+            direct à une interface console personnalisée après la lecture de
+            liquidité. Le correctif a utilisé les événements Foundry
+            <code>log_named_uint</code>; le test atteignait alors QuoterV2 et
+            vérifiait le seuil.
           </p>
           <p>
-            Le test live et la régression historique passent ensemble dans la
-            suite d’intégration. Au bloc <code>11831231</code>, le quote observé
+            Les tests live et fork historique passaient ensemble sur
+            <code>80e4d7f</code>, mais ne sont pas validés sur
+            <code>dd17568</code>. Au bloc <code>11831231</code>, le quote observé
             est <code>0.387834796591938661 LINK</code> par DAI pour un seuil de
             <code>0.3 LINK</code>. Ce résultat est une observation ponctuelle,
             pas une garantie de liquidité ni de prix futurs.
           </p>
           <p>
-            <strong>État :</strong> le préflight ne bloque plus pour cette
-            raison; il doit rester bloquant si le pool, la liquidité ou le quote
-            ne satisfait plus les conditions.
+            <strong>État :</strong> résultat historique, non revérifié ici.
+            Le test actuel qui interroge le Pool et QuoterV2 nécessite
+            <code>SEPOLIA_RPC_URL</code> et a échoué à sa lecture.
           </p>
         </article>
 
@@ -305,76 +311,94 @@
           <tbody>
             <tr>
               <td>Compilation Foundry avec solc 0.8.28</td>
-              <td><span class="badge green">Réussie</span></td>
-              <td>Compilation des contrats et des tests locaux.</td>
+              <td><span class="badge green">Réussie · dd17568</span></td>
+              <td>Compilation des contrats et des tests locaux avec solc 0.8.28.</td>
             </tr>
             <tr>
               <td>Tests Foundry mockés hors ligne</td>
-              <td><span class="badge green">8 réussis</span></td>
+              <td><span class="badge green">8 réussis · dd17568</span></td>
               <td>Callback, délégation, échéances, slippage, chemin, approvals et Health Factor.</td>
             </tr>
             <tr>
               <td>Tests du script de déploiement</td>
-              <td><span class="badge green">25 réussis</span></td>
-              <td>Réseau/signer, préflight, données Forge, reçus, statut, adresse, RPC post-déploiement, bytecode et sorties du workflow.</td>
+              <td><span class="badge">25 réussis · historique 80e4d7f</span></td>
+              <td>Réseau/signer, préflight, données Forge, reçus, statut, adresse, RPC post-déploiement, bytecode et sorties du workflow; non rerun sur dd17568.</td>
             </tr>
             <tr>
               <td>Syntaxe Bash des scripts de déploiement</td>
-              <td><span class="badge green">Réussie</span></td>
-              <td><code>bash -n</code> sur le script et son test.</td>
+              <td><span class="badge">Réussie · historique 80e4d7f</span></td>
+              <td><code>bash -n</code> sur le script et son test; non rerun sur dd17568.</td>
             </tr>
             <tr>
-              <td>Suite d’intégration Sepolia : fork historique, préflight live et seuils</td>
-              <td><span class="badge green">5 réussis</span></td>
-              <td>Fork au bloc épinglé et lecture seule du réseau courant; aucune clé ni transaction diffusée.</td>
+              <td>Suite d’intégration Sepolia sur dd17568</td>
+              <td><span class="badge">3 réussis · 2 échoués</span></td>
+              <td>Deux tests RPC bloqués par l’absence de <code>SEPOLIA_RPC_URL</code>; voir la liste ci-dessous.</td>
             </tr>
             <tr>
               <td>Mesure live au bloc 11831231</td>
-              <td><span class="badge green">Contrôle passé</span></td>
-              <td>Liquidité active 4092621011472362846694; quote 0.387834796591938661 LINK/DAI; seuil 0.3.</td>
+              <td><span class="badge">Historique · 80e4d7f</span></td>
+              <td>Non revalidé sur dd17568. Ancienne mesure : liquidité active 4092621011472362846694; quote 0.387834796591938661 LINK/DAI; seuil 0.3.</td>
             </tr>
             <tr>
               <td>Tests du registre CSV et de son archivage</td>
-              <td><span class="badge green">6 réussis</span></td>
-              <td>Mesures partielles, résultats d’échec et rotations d’archives.</td>
+              <td><span class="badge">6 réussis · historique 80e4d7f</span></td>
+              <td>Mesures partielles, résultats d’échec et rotations d’archives; non rerun sur dd17568.</td>
             </tr>
             <tr>
               <td>Tests de configuration du workflow de monitoring</td>
-              <td><span class="badge green">10 réussis</span></td>
-              <td>Événements, alertes, concurrence et reprise d’archivage.</td>
+              <td><span class="badge">10 réussis · historique 80e4d7f</span></td>
+              <td>Événements, alertes, concurrence et reprise d’archivage; non rerun sur dd17568.</td>
             </tr>
             <tr>
               <td>Tests de fraîcheur et de livraison des alertes</td>
-              <td><span class="badge green">17 réussis</span></td>
-              <td>Mesures obsolètes, échecs, redirections, erreurs réseau et confidentialité des webhooks.</td>
+              <td><span class="badge">17 réussis · historique 80e4d7f</span></td>
+              <td>Mesures obsolètes, échecs, redirections, erreurs réseau et confidentialité des webhooks; non rerun sur dd17568.</td>
             </tr>
             <tr>
               <td>Scans SAST et HoundDog</td>
-              <td><span class="badge green">0 constat</span></td>
-              <td>Scans généraux du dépôt; ils ne remplacent pas une analyse spécialisée Solidity.</td>
+              <td><span class="badge">0 constat · historique 80e4d7f</span></td>
+              <td>Scans généraux du dépôt non relancés; ils ne remplacent pas une analyse spécialisée Solidity.</td>
             </tr>
             <tr>
               <td>Audit des dépendances du dépôt</td>
-              <td><span class="badge">2 élevées, 2 modérées</span></td>
-              <td>Dépendances de développement sous <code>@workspace/api-spec</code>, hors bytecode du contrat; correctifs disponibles mais non appliqués ici.</td>
+              <td><span class="badge">2 élevées, 2 modérées · historique 80e4d7f</span></td>
+              <td>Dépendances de développement sous <code>@workspace/api-spec</code>, hors bytecode du contrat; audit non relancé ici.</td>
             </tr>
             <tr>
               <td>Audit indépendant par un spécialiste Solidity</td>
               <td><span class="badge">Non réalisé</span></td>
-              <td>Aucun rapport indépendant n’a été rendu pour cette révision.</td>
+              <td>Aucun rapport indépendant n’a été rendu pour dd17568.</td>
             </tr>
             <tr>
               <td>Validation locale avec Actionlint</td>
-              <td><span class="badge">Non exécutée</span></td>
-              <td>Le binaire est absent localement; la suite de tests du workflow passe.</td>
+              <td><span class="badge">Non exécutée · historique 80e4d7f</span></td>
+              <td>Le binaire était absent lors de l’ancien contrôle; non vérifié ici.</td>
             </tr>
           </tbody>
         </table>
         <p class="muted">
-          Note de style non bloquante : <code>forge fmt --check</code> signale
-          des différences de mise en forme dans les sources Solidity existantes.
-          Aucune reformatisation globale n’a été appliquée afin d’éviter un
-          changement sans rapport avec les vérifications de sécurité.
+          Note historique de style : <code>forge fmt --check</code> signalait
+          des différences sur l’ancien snapshot. Cette commande n’a pas été
+          relancée sur <code>dd17568</code>.
+        </p>
+        <h3>Tests Foundry échoués — bloquants avant audit</h3>
+        <ul>
+          <li>
+            <code>testCurrentSepoliaPoolQuoteMeetsMinimum()</code> —
+            <code>SEPOLIA_RPC_URL</code> manquante lors de
+            <code>vm.envString</code>.
+          </li>
+          <li>
+            <code>testRealSwapRouter02RouteAndAavePositionAccounting()</code> —
+            <code>SEPOLIA_RPC_URL</code> manquante lors de
+            <code>vm.envString</code>.
+          </li>
+        </ul>
+        <p>
+          Aucun de ces deux tests n’a pu exécuter son scénario réseau.
+          L’intégration Sepolia n’est donc pas entièrement vérifiée sur
+          <code>dd17568</code>; ne pas passer à l’audit avant de les relancer
+          avec une URL RPC d’archive appropriée.
         </p>
       </section>
 
@@ -392,6 +416,7 @@
       <section>
         <h2>Recommandations avant remise finale</h2>
         <ol>
+          <li>Résoudre l’absence de <code>SEPOLIA_RPC_URL</code> et faire passer les deux tests Foundry bloquants avant de remettre cette révision à l’auditeur.</li>
           <li>Remettre à l’auditeur cette révision exacte, le fichier <code>AUDIT_SCOPE.md</code>, ce rapport et les commandes de test reproductibles.</li>
           <li>Demander une revue explicite du callback Aave, de la délégation variable, du calcul du Health Factor, de la comptabilité par delta de solde, du chemin Uniswap et des tokens non standards.</li>
           <li>Faire confirmer les adresses des dépendances, la stratégie de gestion des clés et l’usage prévu des routes caller-supplied.</li>
@@ -403,13 +428,14 @@
       <section>
         <h2>Conclusion</h2>
         <p>
-          Le blocage live identifié dans la première version du rapport est
-          résolu et le contrôle actuel du pool/quoter passe. Les tests du contrat,
-          les contrôles de déploiement, le monitoring et les alertes sont verts
-          sur cette révision. Aucun déploiement n’a été effectué pendant cette
-          vérification. Le dépôt est prêt à être remis à un auditeur indépendant,
-          mais cet audit n’a pas encore eu lieu. Le contrat reste non audité,
-          non certifié et interdit pour des fonds réels.
+          Sur <code>dd17568</code>, Foundry compile le projet; 11 tests passent
+          et 2 tests d’intégration échouent parce que
+          <code>SEPOLIA_RPC_URL</code> n’est pas définie. Les contrôles
+          opérationnels et scanners cités dans ce rapport sont historiques et
+          proviennent de <code>80e4d7f</code>. La vérification de la révision
+          cible est donc incomplète : ne pas passer à l’audit avant que les deux
+          tests RPC passent. Aucun déploiement n’a été effectué. Le contrat
+          reste non audité, non certifié et interdit pour des fonds réels.
         </p>
       </section>
 
