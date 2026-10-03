@@ -129,6 +129,38 @@ STUB
 
 chmod +x "$STUB_BIN/cast" "$STUB_BIN/forge"
 
+cat > "$STUB_BIN/cat" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${TEST_FAIL_GITHUB_WRITE_STAGE:-}" == "output" &&
+  "${1-}" == */github-output ]]; then
+  "$TEST_REAL_CAT" "$@"
+  exit 74
+fi
+if [[ "${TEST_FAIL_GITHUB_WRITE_STAGE:-}" == "summary" &&
+  "${1-}" == */github-summary ]]; then
+  "$TEST_REAL_CAT" "$@"
+  exit 75
+fi
+exec "$TEST_REAL_CAT" "$@"
+STUB
+
+chmod +x "$STUB_BIN/cat"
+
+cat > "$STUB_BIN/mv" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${TEST_FAIL_RECORD_SAVE:-}" == "1" ]]; then
+  echo "simulated deployment record save failure" >&2
+  exit 76
+fi
+exec "$TEST_REAL_MV" "$@"
+STUB
+
+chmod +x "$STUB_BIN/mv"
+
 EXPECTED_SIGNER="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
 EXPECTED_DEPLOYED_ADDRESS="0x0123456789abcdef0123456789abcdef01234567"
 EXPECTED_TRANSACTION_HASH="0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -189,18 +221,34 @@ run_deploy_case() {
   local receipt_transaction_hash="${20:-$EXPECTED_TRANSACTION_HASH}"
   local extra_deployed_address="${21:-}"
   local extra_transaction_hash="${22:-}"
+  local output_mode="${TEST_PUBLICATION_OUTPUT_MODE:-file}"
+  local summary_mode="${TEST_PUBLICATION_SUMMARY_MODE:-file}"
+  local output_initial="${TEST_PUBLICATION_OUTPUT_INITIAL:-}"
+  local summary_initial="${TEST_PUBLICATION_SUMMARY_INITIAL:-}"
   local case_dir="$TEMP_DIR/$name"
+  local github_output_path="$case_dir/outputs.txt"
+  local github_summary_path="$case_dir/summary.md"
   mkdir -p "$case_dir"
-  : > "$case_dir/summary.md"
-  : > "$case_dir/outputs.txt"
+  printf '%s' "$summary_initial" > "$case_dir/summary.md"
+  printf '%s' "$output_initial" > "$case_dir/outputs.txt"
+  cp "$case_dir/summary.md" "$case_dir/expected-existing-summary.md"
+  cp "$case_dir/outputs.txt" "$case_dir/expected-existing-outputs.txt"
+  if [[ "$output_mode" == "directory" ]]; then
+    github_output_path="$case_dir/output-target"
+    mkdir -p "$github_output_path"
+  fi
+  if [[ "$summary_mode" == "directory" ]]; then
+    github_summary_path="$case_dir/summary-target"
+    mkdir -p "$github_summary_path"
+  fi
   printf '{"schema_version":1,"chain_id":"11155111","contract_address":"previous","transaction_hash":"previous","run_id":"old","commit_sha":"old"}\n' \
     > "$case_dir/deployment-record.json"
   cp "$case_dir/deployment-record.json" "$case_dir/expected-existing-record.json"
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
     SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
-    GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
-    GITHUB_OUTPUT="$case_dir/outputs.txt" \
+    GITHUB_STEP_SUMMARY="$github_summary_path" \
+    GITHUB_OUTPUT="$github_output_path" \
     GITHUB_RUN_ID=4242 \
     GITHUB_SHA=abcdef0123456789abcdef0123456789abcdef01 \
     SEPOLIA_DEPLOYMENT_RECORD="$case_dir/deployment-record.json" \
@@ -227,6 +275,10 @@ run_deploy_case() {
     TEST_OMIT_DEPLOYED_ADDRESS="$omit_deployed_address" \
     TEST_OMIT_TRANSACTION_HASH="$omit_transaction_hash" \
     TEST_WALLET_ADDRESS_STATUS="$wallet_address_status" \
+    TEST_FAIL_GITHUB_WRITE_STAGE="${TEST_PUBLICATION_FAIL_WRITE_STAGE:-}" \
+    TEST_REAL_CAT="$(command -v cat)" \
+    TEST_FAIL_RECORD_SAVE="${TEST_PUBLICATION_FAIL_RECORD_SAVE:-}" \
+    TEST_REAL_MV="$(command -v mv)" \
     PATH="$STUB_BIN:$PATH" \
     "$DEPLOY_SCRIPT" > "$case_dir/output.log" 2>&1; then
     LAST_EXIT_STATUS=0
@@ -235,9 +287,16 @@ run_deploy_case() {
   fi
 
   LAST_CASE_DIR="$case_dir"
-  if [[ "$LAST_EXIT_STATUS" -ne 0 && -s "$case_dir/outputs.txt" ]]; then
-    echo "FAIL: workflow outputs were written during failed deployment verification: $name" >&2
+  if [[ "$LAST_EXIT_STATUS" -ne 0 ]] &&
+    ! cmp -s "$case_dir/expected-existing-outputs.txt" "$case_dir/outputs.txt"; then
+    echo "FAIL: workflow outputs changed during a failed deployment: $name" >&2
     cat "$case_dir/outputs.txt" >&2
+    exit 1
+  fi
+  if [[ "$LAST_EXIT_STATUS" -ne 0 ]] &&
+    ! cmp -s "$case_dir/expected-existing-summary.md" "$case_dir/summary.md"; then
+    echo "FAIL: the step summary changed during a failed deployment: $name" >&2
+    cat "$case_dir/summary.md" >&2
     exit 1
   fi
   if [[ "$LAST_EXIT_STATUS" -ne 0 ]] &&
@@ -985,5 +1044,69 @@ if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
 fi
 assert_no_summary "a failed post-deployment chain-ID request"
 echo "PASS: a failed post-deployment chain-ID request preserves its status and publishes no results"
+
+TEST_PUBLICATION_OUTPUT_MODE=directory \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  run_deploy_case unavailable-github-output 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'GitHub step output path is not a regular file' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: an unavailable GitHub output path did not fail clearly before publication" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: an unavailable GitHub output path preserves all earlier publication data"
+
+TEST_PUBLICATION_SUMMARY_MODE=directory \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior summary kept\n' \
+  run_deploy_case unavailable-github-summary 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'GitHub step summary path is not a regular file' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: an unavailable GitHub summary path did not fail clearly before publication" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: an unavailable GitHub summary path does not leave workflow outputs or a new record"
+
+TEST_PUBLICATION_FAIL_WRITE_STAGE=output \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior summary kept\n' \
+  run_deploy_case failed-github-output-write 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'writing GitHub step outputs failed' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a partial GitHub output write was not reported as a failed publication" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: a partial GitHub output write is rolled back and keeps the previous record"
+
+TEST_PUBLICATION_FAIL_WRITE_STAGE=summary \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior summary kept\n' \
+  run_deploy_case failed-github-summary-write 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'writing the GitHub step summary failed' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a partial GitHub summary write was not reported as a failed publication" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: a partial GitHub summary write rolls back both GitHub files and keeps the previous record"
+
+TEST_PUBLICATION_FAIL_RECORD_SAVE=1 \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior summary kept\n' \
+  run_deploy_case failed-deployment-record-save 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'saving the deployment record failed' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed deployment-record replacement was not reported as a failed publication" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: a failed deployment-record replacement rolls back GitHub outputs and keeps the previous record"
 
 echo "All Sepolia deployment guard tests passed."

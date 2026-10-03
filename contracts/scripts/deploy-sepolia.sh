@@ -170,17 +170,99 @@ if [[ ! "$RUNTIME_CODE" =~ ^0x([[:xdigit:]]{2})+$ ]]; then
   exit 1
 fi
 
+PUBLICATION_TMP_DIR=""
+RECORD_TMP=""
+cleanup_publication_files() {
+  if [[ -n "$RECORD_TMP" ]]; then
+    rm -f -- "$RECORD_TMP"
+  fi
+  if [[ -n "$PUBLICATION_TMP_DIR" ]]; then
+    rm -rf -- "$PUBLICATION_TMP_DIR"
+  fi
+}
+trap cleanup_publication_files EXIT
+
+if ! PUBLICATION_TMP_DIR="$(mktemp -d)"; then
+  echo "Deployment results were not published: temporary files could not be created." >&2
+  exit 1
+fi
+
+OUTPUT_STAGE="$PUBLICATION_TMP_DIR/github-output"
+SUMMARY_STAGE="$PUBLICATION_TMP_DIR/github-summary"
+OUTPUT_STATE="missing"
+SUMMARY_STATE="missing"
+
+capture_publication_target_state() {
+  local target="$1"
+  local label="$2"
+
+  if [[ -L "$target" ]] || { [[ -e "$target" ]] && [[ ! -f "$target" ]]; }; then
+    echo "Deployment results were not published: the GitHub $label path is not a regular file: $target" >&2
+    return 1
+  fi
+  if [[ -e "$target" ]]; then
+    local target_size
+    if ! target_size="$(stat -c '%s' -- "$target")"; then
+      echo "Deployment results were not published: the GitHub $label size could not be read: $target" >&2
+      return 1
+    fi
+    printf 'present:%s' "$target_size"
+  else
+    printf 'missing'
+  fi
+}
+
+restore_publication_target() {
+  local target="$1"
+  local state="$2"
+  local label="$3"
+
+  if [[ "$state" == "missing" ]]; then
+    if [[ -e "$target" ]] && ! rm -f -- "$target"; then
+      echo "Could not remove the partial GitHub $label file: $target" >&2
+      return 1
+    fi
+  elif ! truncate -s "${state#present:}" -- "$target"; then
+    echo "Could not restore the previous GitHub $label file: $target" >&2
+    return 1
+  fi
+}
+
+rollback_github_publication() {
+  local failed=0
+
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    restore_publication_target "$GITHUB_STEP_SUMMARY" "$SUMMARY_STATE" "step summary" || failed=1
+  fi
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    restore_publication_target "$GITHUB_OUTPUT" "$OUTPUT_STATE" "step output" || failed=1
+  fi
+  return "$failed"
+}
+
 if [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
   RUN_ID="${GITHUB_RUN_ID:-}"
   COMMIT_SHA="${GITHUB_SHA:-}"
   if [[ -z "$RUN_ID" && -z "$COMMIT_SHA" ]]; then
-    echo "Deployment verification succeeded, but no run ID or commit SHA was available to tag the record." >&2
+    echo "Deployment results were not published: no run ID or commit SHA was available to tag the record." >&2
     exit 1
   fi
 
   RECORD_DIR="$(dirname -- "$SEPOLIA_DEPLOYMENT_RECORD")"
-  mkdir -p -- "$RECORD_DIR"
-  RECORD_TMP="$(mktemp "${SEPOLIA_DEPLOYMENT_RECORD}.tmp.XXXXXX")"
+  if ! mkdir -p -- "$RECORD_DIR"; then
+    echo "Deployment results were not published: the deployment record directory could not be created: $RECORD_DIR" >&2
+    exit 1
+  fi
+  if [[ -L "$SEPOLIA_DEPLOYMENT_RECORD" ]] ||
+    { [[ -e "$SEPOLIA_DEPLOYMENT_RECORD" ]] && [[ ! -f "$SEPOLIA_DEPLOYMENT_RECORD" ]]; }; then
+    echo "Deployment results were not published: the deployment record path is not a regular file: $SEPOLIA_DEPLOYMENT_RECORD" >&2
+    exit 1
+  fi
+
+  if ! RECORD_TMP="$(mktemp "${SEPOLIA_DEPLOYMENT_RECORD}.tmp.XXXXXX")"; then
+    echo "Deployment results were not published: a temporary deployment record could not be created." >&2
+    exit 1
+  fi
   if ! jq -n \
     --arg chain_id "$POST_DEPLOY_CHAIN_ID" \
     --arg contract_address "$RECEIPT_ADDRESS" \
@@ -197,33 +279,64 @@ if [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
       commit_sha: (if $commit_sha == "" then null else $commit_sha end),
       verified_at: $verified_at
     }' > "$RECORD_TMP"; then
-    rm -f -- "$RECORD_TMP"
-    echo "Deployment verification succeeded, but the deployment record could not be created." >&2
-    exit 1
-  fi
-  if ! mv -- "$RECORD_TMP" "$SEPOLIA_DEPLOYMENT_RECORD"; then
-    rm -f -- "$RECORD_TMP"
-    echo "Deployment verification succeeded, but the deployment record could not be saved." >&2
+    echo "Deployment results were not published: the deployment record could not be prepared." >&2
     exit 1
   fi
 fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  {
-    printf 'chain_id=%s\n' "$POST_DEPLOY_CHAIN_ID"
-    printf 'contract_address=%s\n' "$RECEIPT_ADDRESS"
-    printf 'transaction_hash=%s\n' "$TRANSACTION_HASH"
-  } >> "$GITHUB_OUTPUT"
+  if ! printf 'chain_id=%s\ncontract_address=%s\ntransaction_hash=%s\n' \
+    "$POST_DEPLOY_CHAIN_ID" "$RECEIPT_ADDRESS" "$TRANSACTION_HASH" > "$OUTPUT_STAGE"; then
+    echo "Deployment results were not published: GitHub step outputs could not be prepared." >&2
+    exit 1
+  fi
+  if ! OUTPUT_STATE="$(capture_publication_target_state "$GITHUB_OUTPUT" "step output")"; then
+    exit 1
+  fi
 fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  {
+  if ! {
     echo "## Sepolia deployment verified"
     echo
     echo "- **Chain ID:** \`11155111\`"
     echo "- **Contract address:** \`$RECEIPT_ADDRESS\`"
     echo "- **Transaction:** [\`$TRANSACTION_HASH\`](https://sepolia.etherscan.io/tx/$TRANSACTION_HASH)"
-  } >> "$GITHUB_STEP_SUMMARY"
+  } > "$SUMMARY_STAGE"; then
+    echo "Deployment results were not published: the GitHub step summary could not be prepared." >&2
+    exit 1
+  fi
+  if ! SUMMARY_STATE="$(capture_publication_target_state "$GITHUB_STEP_SUMMARY" "step summary")"; then
+    exit 1
+  fi
 fi
+
+if [[ -n "${GITHUB_OUTPUT:-}" ]] &&
+  ! cat "$OUTPUT_STAGE" >> "$GITHUB_OUTPUT" 2>"$PUBLICATION_TMP_DIR/output-write-error"; then
+  echo "Deployment results were not published: writing GitHub step outputs failed for: $GITHUB_OUTPUT" >&2
+  if [[ -s "$PUBLICATION_TMP_DIR/output-write-error" ]]; then
+    cat "$PUBLICATION_TMP_DIR/output-write-error" >&2
+  fi
+  rollback_github_publication || true
+  exit 1
+fi
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] &&
+  ! cat "$SUMMARY_STAGE" >> "$GITHUB_STEP_SUMMARY" 2>"$PUBLICATION_TMP_DIR/summary-write-error"; then
+  echo "Deployment results were not published: writing the GitHub step summary failed for: $GITHUB_STEP_SUMMARY" >&2
+  if [[ -s "$PUBLICATION_TMP_DIR/summary-write-error" ]]; then
+    cat "$PUBLICATION_TMP_DIR/summary-write-error" >&2
+  fi
+  rollback_github_publication || true
+  exit 1
+fi
+
+if [[ -n "$RECORD_TMP" ]] &&
+  ! mv -- "$RECORD_TMP" "$SEPOLIA_DEPLOYMENT_RECORD"; then
+  echo "Deployment results were not published: saving the deployment record failed for: $SEPOLIA_DEPLOYMENT_RECORD" >&2
+  rollback_github_publication || true
+  exit 1
+fi
+RECORD_TMP=""
 
 echo "Deployment confirmed on Sepolia: $RECEIPT_ADDRESS (transaction $TRANSACTION_HASH)."
