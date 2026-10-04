@@ -87,6 +87,11 @@ case "${1-}" in
     printf '%s\n' "$TEST_SIGNER"
     ;;
   receipt)
+    receipt_attempt="$(grep -c '^cast receipt ' "$TEST_CALL_LOG")"
+    if [[ "$receipt_attempt" -le "${TEST_RECEIPT_DELAYED_LOOKUPS:-0}" ]]; then
+      echo "transaction receipt not found" >&2
+      exit 1
+    fi
     if [[ "$TEST_RECEIPT_RESULT" == "malformed" ]]; then
       printf '{ this is not valid JSON\n'
       exit 0
@@ -205,6 +210,19 @@ exec bash -c "$2"
 STUB
 
 chmod +x "$STUB_BIN/cast" "$STUB_BIN/forge" "$STUB_BIN/timeout" "$STUB_BIN/script"
+
+cat > "$STUB_BIN/sleep" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$#" -ne 1 || "$1" != "3" ]]; then
+  echo "Unexpected receipt retry delay: $*" >&2
+  exit 2
+fi
+printf 'sleep %s\n' "$1" >> "$TEST_CALL_LOG"
+STUB
+
+chmod +x "$STUB_BIN/sleep"
 
 cat > "$STUB_BIN/cat" <<'STUB'
 #!/usr/bin/env bash
@@ -344,6 +362,7 @@ run_deploy_case() {
     TEST_SIGNER="$signer" \
     TEST_FORGE_TEST_STATUS="$forge_test_status" \
     TEST_RECEIPT_RESULT="$receipt_result" \
+    TEST_RECEIPT_DELAYED_LOOKUPS="${TEST_RECEIPT_DELAYED_LOOKUPS:-0}" \
     TEST_RECEIPT_STATUS="$receipt_status" \
     TEST_RECEIPT_STATUS_MODE="$receipt_status_mode" \
     TEST_RECEIPT_ADDRESS="$receipt_address" \
@@ -939,12 +958,35 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
+if [[ "$(grep -c '^cast receipt ' "$LAST_CASE_DIR/calls.log")" -ne 4 ]] ||
+  [[ "$(grep -c '^sleep 3$' "$LAST_CASE_DIR/calls.log")" -ne 3 ]] ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a missing receipt did not stop after the bounded retry period" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
 assert_no_summary "a missing receipt"
 if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
   echo "FAIL: runtime code was checked without a receipt" >&2
   exit 1
 fi
-echo "PASS: a missing deployment receipt fails verification"
+echo "PASS: a missing deployment receipt fails verification after bounded retries"
+
+TEST_RECEIPT_DELAYED_LOOKUPS=1 \
+  run_deploy_case delayed-receipt 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -ne 0 ]] ||
+  [[ "$(grep -c '^cast receipt ' "$LAST_CASE_DIR/calls.log")" -ne 2 ]] ||
+  [[ "$(grep -c '^sleep 3$' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+  [[ "$(grep -c '^forge create' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+  ! grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a delayed receipt did not verify without starting another Forge deployment" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_verified_summary
+echo "PASS: a delayed receipt is retried and verified without a second Forge deployment"
 
 run_deploy_case malformed-receipt 11155111 "$EXPECTED_SIGNER" 0 malformed
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||

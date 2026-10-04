@@ -194,14 +194,30 @@ if [[ "$POST_DEPLOY_CHAIN_ID" != "11155111" ]]; then
 fi
 
 echo "Checking the Sepolia deployment transaction receipt..."
-if ! RECEIPT="$(
-  cast receipt "$TRANSACTION_HASH" \
-    --rpc-url "$SEPOLIA_RPC_URL" \
-    --confirmations 1 \
-    --json 2>&1
-)"; then
+RECEIPT_MAX_ATTEMPTS=4
+RECEIPT_RETRY_DELAY_SECONDS=3
+RECEIPT_COMMAND_TIMEOUT_SECONDS=10
+RECEIPT_LOOKUP_SUCCEEDED=0
+RECEIPT=""
+for ((RECEIPT_ATTEMPT = 1; RECEIPT_ATTEMPT <= RECEIPT_MAX_ATTEMPTS; RECEIPT_ATTEMPT++)); do
+  if RECEIPT="$(
+    timeout "${RECEIPT_COMMAND_TIMEOUT_SECONDS}s" \
+      cast receipt "$TRANSACTION_HASH" \
+      --rpc-url "$SEPOLIA_RPC_URL" \
+      --confirmations 1 \
+      --json 2>&1
+  )"; then
+    RECEIPT_LOOKUP_SUCCEEDED=1
+    break
+  fi
+  if (( RECEIPT_ATTEMPT < RECEIPT_MAX_ATTEMPTS )); then
+    echo "Receipt not available on attempt $RECEIPT_ATTEMPT/$RECEIPT_MAX_ATTEMPTS; retrying in $RECEIPT_RETRY_DELAY_SECONDS seconds." >&2
+    sleep "$RECEIPT_RETRY_DELAY_SECONDS"
+  fi
+done
+if [[ "$RECEIPT_LOOKUP_SUCCEEDED" -ne 1 ]]; then
   printf '%s\n' "$RECEIPT" >&2
-  echo "Deployment failed verification: no confirmed receipt was available for $TRANSACTION_HASH." >&2
+  echo "Deployment failed verification: no confirmed receipt was available for $TRANSACTION_HASH after $RECEIPT_MAX_ATTEMPTS attempts." >&2
   exit 1
 fi
 
