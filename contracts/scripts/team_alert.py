@@ -28,6 +28,10 @@ WEBHOOK_ERROR = (
 DELIVERY_ERROR = (
     "Failed to deliver the alert; webhook details were withheld."
 )
+PROVIDER_REJECTION_ERROR = "The alert provider rejected the request"
+UNEXPECTED_ACKNOWLEDGEMENT_ERROR = (
+    "The alert provider returned an unexpected acknowledgement"
+)
 DELIVERY_MAX_ATTEMPTS = 3
 DELIVERY_RETRY_DELAY_SECONDS = 0.25
 PROVIDER_SUCCESS_RESPONSES = {
@@ -52,6 +56,19 @@ class _NoRedirectHandler(HTTPRedirectHandler):
 
 class AlertConfigurationError(ValueError):
     """An alert provider or webhook setting is invalid."""
+
+
+def _report_delivery_diagnostic(message, status_code=None):
+    """Print a fixed diagnostic and only a validated numeric HTTP status."""
+    status = (
+        f" (HTTP {status_code})"
+        if type(status_code) is int and 100 <= status_code <= 599
+        else ""
+    )
+    print(
+        f"{message}{status}; webhook details were withheld.",
+        file=sys.stderr,
+    )
 
 
 def validate_configuration(provider_value, webhook_value):
@@ -512,8 +529,13 @@ def deliver_webhook(provider, webhook_url, payload_path):
     for attempt in range(DELIVERY_MAX_ATTEMPTS):
         try:
             response = opener.open(request, timeout=20)
+        except HTTPError as error:
+            _report_delivery_diagnostic(
+                PROVIDER_REJECTION_ERROR,
+                error.code,
+            )
+            return False
         except (
-            HTTPError,
             URLError,
             TimeoutError,
             socket.timeout,
@@ -532,15 +554,23 @@ def deliver_webhook(provider, webhook_url, payload_path):
             print(DELIVERY_ERROR, file=sys.stderr)
             return False
 
+        status_code = None
+        acknowledgement_matches = False
         try:
             with response:
                 expected_status, expected_body = PROVIDER_SUCCESS_RESPONSES[provider]
-                if response.getcode() != expected_status:
-                    raise ValueError("The provider did not acknowledge the alert.")
-                if response.read(len(expected_body) + 1) != expected_body:
-                    raise ValueError("The provider did not acknowledge the alert.")
+                status_code = response.getcode()
+                if status_code == expected_status:
+                    acknowledgement_matches = (
+                        response.read(len(expected_body) + 1) == expected_body
+                    )
+        except HTTPError as error:
+            _report_delivery_diagnostic(
+                PROVIDER_REJECTION_ERROR,
+                error.code,
+            )
+            return False
         except (
-            HTTPError,
             URLError,
             TimeoutError,
             socket.timeout,
@@ -549,6 +579,12 @@ def deliver_webhook(provider, webhook_url, payload_path):
             ValueError,
         ):
             print(DELIVERY_ERROR, file=sys.stderr)
+            return False
+        if not acknowledgement_matches:
+            _report_delivery_diagnostic(
+                UNEXPECTED_ACKNOWLEDGEMENT_ERROR,
+                status_code,
+            )
             return False
         return True
 

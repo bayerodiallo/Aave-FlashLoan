@@ -829,12 +829,12 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             ):
                 return main()
 
-    def test_http_error_fails_with_generic_output_and_no_webhook_url(self):
+    def test_http_error_reports_only_the_provider_status_not_webhook_details(self):
         http_error = HTTPError(
             WEBHOOK_URL,
             503,
-            "Service unavailable",
-            hdrs=None,
+            f"Service unavailable at {WEBHOOK_URL}",
+            hdrs={"X-Provider-Debug": f"private response for {WEBHOOK_URL}"},
             fp=None,
         )
         stderr = StringIO()
@@ -846,10 +846,14 @@ class TeamAlertDeliveryTests(unittest.TestCase):
         self.assertEqual(result, 1)
         mocked_build_opener.return_value.open.assert_called_once()
         sleep.assert_not_called()
-        self.assertEqual(stderr.getvalue().strip(), (
-            "Failed to deliver the alert; webhook details were withheld."
-        ))
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            "The alert provider rejected the request (HTTP 503); "
+            "webhook details were withheld.",
+        )
         self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+        self.assertNotIn("Service unavailable", stderr.getvalue())
+        self.assertNotIn("private response", stderr.getvalue())
 
     def test_redirect_responses_fail_generically_without_following_them(self):
         redirect_url = (
@@ -876,7 +880,8 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 self.assertEqual(result, 1)
                 self.assertEqual(
                     stderr.getvalue().strip(),
-                    "Failed to deliver the alert; webhook details were withheld.",
+                    f"The alert provider rejected the request (HTTP {status}); "
+                    "webhook details were withheld.",
                 )
                 self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
                 self.assertNotIn(redirect_url, stderr.getvalue())
@@ -896,6 +901,29 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                     )
                 )
                 opener.open.assert_called_once()
+
+    def test_untrusted_http_error_status_is_not_echoed(self):
+        http_error = HTTPError(
+            WEBHOOK_URL,
+            f"503 {WEBHOOK_URL}",
+            f"private provider response at {WEBHOOK_URL}",
+            hdrs=None,
+            fp=None,
+        )
+        stderr = StringIO()
+        with patch("team_alert.build_opener") as mocked_build_opener:
+            mocked_build_opener.return_value.open.side_effect = http_error
+            with redirect_stderr(stderr):
+                result = self.run_send()
+
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            "The alert provider rejected the request; "
+            "webhook details were withheld.",
+        )
+        self.assertNotIn(WEBHOOK_URL, stderr.getvalue())
+        self.assertNotIn("private provider response", stderr.getvalue())
 
     def test_timeout_fails_without_retry_with_generic_output_and_no_webhook_url(self):
         stderr = StringIO()
@@ -1059,11 +1087,15 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 )
                 response.read.assert_called_once_with(len(body) + 1)
 
-    def test_provider_rejections_fail_generically_without_webhook_details(self):
+    def test_unexpected_acknowledgements_are_classified_without_webhook_details(self):
         rejected_responses = (
             ("slack", 200, b"not_ok"),
             ("slack", 202, b"ok"),
-            ("discord", 204, b"rejected"),
+            (
+                "discord",
+                204,
+                f"private-response {WEBHOOK_URL}".encode("utf-8"),
+            ),
             ("discord", 200, b'{"message":"rejected"}'),
             ("teams", 200, b"0"),
             ("teams", 202, b"1"),
@@ -1091,9 +1123,19 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertEqual(
                     stderr.getvalue().strip(),
-                    "Failed to deliver the alert; webhook details were withheld.",
+                    f"The alert provider returned an unexpected "
+                    f"acknowledgement (HTTP {status}); "
+                    "webhook details were withheld.",
                 )
                 self.assertNotIn(WEBHOOK_URL, stdout.getvalue() + stderr.getvalue())
+                self.assertNotIn(
+                    "private-response",
+                    stdout.getvalue() + stderr.getvalue(),
+                )
+                self.assertNotIn(
+                    "rejected",
+                    stdout.getvalue() + stderr.getvalue(),
+                )
 
     def test_successful_delivery_request_is_quiet(self):
         response = Mock()
