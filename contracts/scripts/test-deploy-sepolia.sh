@@ -798,6 +798,50 @@ fi
 assert_no_create "wrong-chain check"
 echo "PASS: wrong-chain check stops before signer lookup and forge create"
 
+assert_initial_chain_id_output_rejected() {
+  local description="$1"
+  local chain_id="$2"
+
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq \
+      "Refusing deployment: RPC chain ID is $chain_id, expected Sepolia (11155111)." \
+      "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: the $description initial chain-ID response was not refused" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if [[ "$(grep -c '^cast chain-id ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    grep -Eq '^(cast wallet|forge) ' "$LAST_CASE_DIR/calls.log" ||
+    grep -Fq 'Preflight passed.' "$LAST_CASE_DIR/output.log" ||
+    grep -Fq 'forge create' "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: signer lookup or Forge ran after the $description chain-ID response" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+
+  if [[ -s "$LAST_CASE_DIR/stdout.log" ]] ||
+    grep -Eq 'Deployment confirmed on Sepolia|Deployment results were published' \
+      "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: successful deployment output was produced for the $description chain-ID response" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  assert_no_create "the $description initial chain-ID response"
+  assert_no_summary "the $description initial chain-ID response"
+  echo "PASS: the $description initial chain-ID response stops before signer lookup and Forge"
+}
+
+run_deploy_case empty-chain-id "" "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0
+assert_initial_chain_id_output_rejected "empty" ""
+
+MALFORMED_INITIAL_CHAIN_ID="not-a-chain-id"
+run_deploy_case malformed-chain-id "$MALFORMED_INITIAL_CHAIN_ID" "$EXPECTED_SIGNER" 0 \
+  success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0
+assert_initial_chain_id_output_rejected "malformed" "$MALFORMED_INITIAL_CHAIN_ID"
+
 SIMULATED_CHAIN_ID_FAILURE_STATUS=41
 run_deploy_case failed-chain-id-request 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 \
