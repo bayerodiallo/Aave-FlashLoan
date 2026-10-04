@@ -250,6 +250,20 @@ cat > "$STUB_BIN/cat" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${TEST_CANCEL_GITHUB_WRITE_STAGE:-}" == "output" &&
+  "${1-}" == */github-output ]]; then
+  "$TEST_REAL_CAT" "$@"
+  : > "$TEST_GITHUB_SIGNAL_SENT"
+  kill -TERM "$PPID"
+  exit 0
+fi
+if [[ "${TEST_CANCEL_GITHUB_WRITE_STAGE:-}" == "summary" &&
+  "${1-}" == */github-summary ]]; then
+  "$TEST_REAL_CAT" "$@"
+  : > "$TEST_GITHUB_SIGNAL_SENT"
+  kill -TERM "$PPID"
+  exit 0
+fi
 if [[ "${TEST_FAIL_GITHUB_WRITE_STAGE:-}" == "output" &&
   "${1-}" == */github-output ]]; then
   "$TEST_REAL_CAT" "$@"
@@ -416,6 +430,8 @@ run_deploy_case() {
     TEST_WALLET_ADDRESS_STDOUT_ERROR_MODE="$wallet_address_stdout_error_mode" \
     TEST_WALLET_ADDRESS_STDOUT_ERROR_MARKER="$case_dir/wallet-address-stdout-error-emitted" \
     TEST_FAIL_GITHUB_WRITE_STAGE="${TEST_PUBLICATION_FAIL_WRITE_STAGE:-}" \
+    TEST_CANCEL_GITHUB_WRITE_STAGE="${TEST_PUBLICATION_CANCEL_WRITE_STAGE:-}" \
+    TEST_GITHUB_SIGNAL_SENT="$case_dir/signal-sent" \
     TEST_REAL_CAT="$(command -v cat)" \
     TEST_FAIL_RECORD_SAVE="${TEST_PUBLICATION_FAIL_RECORD_SAVE:-}" \
     TEST_REAL_MV="$(command -v mv)" \
@@ -1579,5 +1595,31 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   exit 1
 fi
 echo "PASS: a failed deployment-record replacement rolls back GitHub outputs and keeps the previous record"
+
+TEST_PUBLICATION_CANCEL_WRITE_STAGE=output \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior summary kept\n' \
+  run_deploy_case cancelled-github-output-write 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -ne 143 ]] ||
+  [[ ! -e "$LAST_CASE_DIR/signal-sent" ]] ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: cancelling during the GitHub output write did not fail publication cleanly" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: SIGTERM during the GitHub output write restores prior files and keeps the previous record"
+
+TEST_PUBLICATION_CANCEL_WRITE_STAGE=summary \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior output=kept\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior summary kept\n' \
+  run_deploy_case cancelled-github-summary-write 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -ne 143 ]] ||
+  [[ ! -e "$LAST_CASE_DIR/signal-sent" ]] ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: cancelling during the GitHub summary write did not fail publication cleanly" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: SIGTERM during the GitHub summary write restores both files and keeps the previous record"
 
 echo "All Sepolia deployment guard tests passed."

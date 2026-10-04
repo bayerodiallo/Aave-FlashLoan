@@ -23,6 +23,8 @@ KEYSTORE_FILE=""
 KEYSTORE_PASSWORD_FILE=""
 PUBLICATION_TMP_DIR=""
 RECORD_TMP=""
+PUBLICATION_ACTIVE=0
+RECORD_REPLACEMENT_IN_PROGRESS=0
 
 cleanup_temporary_files() {
   if [[ -n "$RECORD_TMP" ]]; then
@@ -35,6 +37,38 @@ cleanup_temporary_files() {
     rm -rf -- "$SIGNING_TMP_DIR"
   fi
 }
+
+handle_publication_signal() {
+  local signal_name="$1"
+  local exit_status
+
+  case "$signal_name" in
+    HUP) exit_status=129 ;;
+    INT) exit_status=130 ;;
+    TERM) exit_status=143 ;;
+    *) exit_status=1 ;;
+  esac
+
+  trap - HUP INT TERM
+  if [[ "$PUBLICATION_ACTIVE" == "1" ]]; then
+    # mv replaces the record atomically. If it completed just before the
+    # signal was handled, keep the matching GitHub files instead of rolling
+    # them back and leaving the newly committed record out of sync.
+    if [[ "$RECORD_REPLACEMENT_IN_PROGRESS" == "1" &&
+      -n "$RECORD_TMP" && ! -e "$RECORD_TMP" &&
+      -f "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
+      PUBLICATION_ACTIVE=0
+    elif ! rollback_github_publication; then
+      echo "Deployment results were not published: interrupted publication could not be fully rolled back." >&2
+    fi
+  fi
+  echo "Deployment results were not published: interrupted by $signal_name." >&2
+  exit "$exit_status"
+}
+
+trap 'handle_publication_signal HUP' HUP
+trap 'handle_publication_signal INT' INT
+trap 'handle_publication_signal TERM' TERM
 trap cleanup_temporary_files EXIT
 
 if CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"; then
@@ -518,6 +552,8 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   fi
 fi
 
+PUBLICATION_ACTIVE=1
+
 if [[ -n "${GITHUB_OUTPUT:-}" ]] &&
   ! cat "$OUTPUT_STAGE" >> "$GITHUB_OUTPUT" 2>"$PUBLICATION_TMP_DIR/output-write-error"; then
   echo "Deployment results were not published: writing GitHub step outputs failed for: $GITHUB_OUTPUT" >&2
@@ -525,6 +561,7 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]] &&
     cat "$PUBLICATION_TMP_DIR/output-write-error" >&2
   fi
   rollback_github_publication || true
+  PUBLICATION_ACTIVE=0
   exit 1
 fi
 
@@ -535,15 +572,21 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] &&
     cat "$PUBLICATION_TMP_DIR/summary-write-error" >&2
   fi
   rollback_github_publication || true
+  PUBLICATION_ACTIVE=0
   exit 1
 fi
 
-if [[ -n "$RECORD_TMP" ]] &&
-  ! mv -- "$RECORD_TMP" "$SEPOLIA_DEPLOYMENT_RECORD"; then
-  echo "Deployment results were not published: saving the deployment record failed for: $SEPOLIA_DEPLOYMENT_RECORD" >&2
-  rollback_github_publication || true
-  exit 1
+if [[ -n "$RECORD_TMP" ]]; then
+  RECORD_REPLACEMENT_IN_PROGRESS=1
+  if ! mv -- "$RECORD_TMP" "$SEPOLIA_DEPLOYMENT_RECORD"; then
+    echo "Deployment results were not published: saving the deployment record failed for: $SEPOLIA_DEPLOYMENT_RECORD" >&2
+    rollback_github_publication || true
+    PUBLICATION_ACTIVE=0
+    exit 1
+  fi
+  RECORD_REPLACEMENT_IN_PROGRESS=0
 fi
 RECORD_TMP=""
+PUBLICATION_ACTIVE=0
 
 echo "Deployment confirmed on Sepolia: $RECEIPT_ADDRESS (transaction $TRANSACTION_HASH)."
