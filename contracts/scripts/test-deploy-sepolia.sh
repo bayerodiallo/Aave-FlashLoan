@@ -460,6 +460,75 @@ run_deploy_case() {
   fi
 }
 
+run_missing_configuration_case() {
+  local name="$1"
+  local missing_setting="$2"
+  local expected_error="$3"
+  local case_dir="$TEMP_DIR/$name"
+  local github_output_path="$case_dir/outputs.txt"
+  local github_summary_path="$case_dir/summary.md"
+  local -a launch_env=()
+  mkdir -p "$case_dir"
+  printf 'existing workflow output\n' > "$github_output_path"
+  printf 'existing workflow summary\n' > "$github_summary_path"
+  printf '{"schema_version":1,"chain_id":"11155111","contract_address":"previous","transaction_hash":"previous"}\n' \
+    > "$case_dir/deployment-record.json"
+  cp "$github_output_path" "$case_dir/expected-existing-outputs.txt"
+  cp "$github_summary_path" "$case_dir/expected-existing-summary.md"
+  cp "$case_dir/deployment-record.json" "$case_dir/expected-existing-record.json"
+
+  if [[ "$missing_setting" == "SEPOLIA_RPC_URL" ]]; then
+    launch_env=(
+      -u SEPOLIA_RPC_URL
+      SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY"
+    )
+  else
+    launch_env=(
+      -u SEPOLIA_TEST_WALLET_PRIVATE_KEY
+      SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL"
+    )
+  fi
+
+  if env "${launch_env[@]}" \
+    GITHUB_STEP_SUMMARY="$github_summary_path" \
+    GITHUB_OUTPUT="$github_output_path" \
+    SEPOLIA_DEPLOYMENT_RECORD="$case_dir/deployment-record.json" \
+    PATH="$STUB_BIN:$PATH" \
+    "$DEPLOY_SCRIPT" > "$case_dir/stdout.log" 2> "$case_dir/stderr.log"; then
+    LAST_EXIT_STATUS=0
+  else
+    LAST_EXIT_STATUS=$?
+  fi
+
+  LAST_CASE_DIR="$case_dir"
+  cat "$case_dir/stdout.log" "$case_dir/stderr.log" > "$case_dir/output.log"
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq "$expected_error" "$case_dir/stderr.log"; then
+    echo "FAIL: missing $missing_setting did not stop deployment with a clear error" >&2
+    cat "$case_dir/output.log" >&2
+    exit 1
+  fi
+  if [[ -s "$case_dir/stdout.log" ]] ||
+    grep -Eq 'Preflight passed|Deployment confirmed on Sepolia|Deployment results were published' \
+      "$case_dir/output.log"; then
+    echo "FAIL: success output was produced with missing $missing_setting" >&2
+    cat "$case_dir/output.log" >&2
+    exit 1
+  fi
+  if [[ -s "$case_dir/calls.log" ]]; then
+    echo "FAIL: cast or forge ran with missing $missing_setting" >&2
+    cat "$case_dir/calls.log" >&2
+    exit 1
+  fi
+  if ! cmp -s "$case_dir/expected-existing-outputs.txt" "$github_output_path" ||
+    ! cmp -s "$case_dir/expected-existing-summary.md" "$github_summary_path" ||
+    ! cmp -s "$case_dir/expected-existing-record.json" "$case_dir/deployment-record.json"; then
+    echo "FAIL: workflow outputs, summary, or deployment record changed with missing $missing_setting" >&2
+    exit 1
+  fi
+  echo "PASS: missing $missing_setting stops before cast or forge and preserves published files"
+}
+
 assert_no_create() {
   if grep -Fq 'forge create' "$LAST_CASE_DIR/calls.log"; then
     echo "FAIL: forge create ran during $1" >&2
@@ -706,6 +775,11 @@ assert_forge_create_args() {
     exit 1
   fi
 }
+
+run_missing_configuration_case missing-rpc-url SEPOLIA_RPC_URL \
+  'Set SEPOLIA_RPC_URL to a Sepolia JSON-RPC endpoint'
+run_missing_configuration_case missing-wallet-key SEPOLIA_TEST_WALLET_PRIVATE_KEY \
+  'Set the Replit secret for the Sepolia test wallet'
 
 run_deploy_case wrong-chain 1 "$EXPECTED_SIGNER" 0
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]]; then
