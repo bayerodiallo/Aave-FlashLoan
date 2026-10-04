@@ -308,9 +308,9 @@ LAST_EXIT_STATUS=0
 
 for workflow_binding in \
   'id: deploy' \
-  'chain_id: ${{ steps.deploy.outputs.chain_id }}' \
-  'contract_address: ${{ steps.deploy.outputs.contract_address }}' \
-  'transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}' \
+  'chain_id: ${{ steps.deploy.outputs.chain_id || steps.previous.outputs.chain_id }}' \
+  'contract_address: ${{ steps.deploy.outputs.contract_address || steps.previous.outputs.contract_address }}' \
+  'transaction_hash: ${{ steps.deploy.outputs.transaction_hash || steps.previous.outputs.transaction_hash }}' \
   'previous_chain_id: ${{ steps.previous.outputs.chain_id }}' \
   'previous_contract_address: ${{ steps.previous.outputs.contract_address }}' \
   'previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}' \
@@ -327,12 +327,80 @@ for workflow_feature in \
   'gh run list' \
   'gh run download' \
   'SEPOLIA_DEPLOYMENT_RECORD: deployment-record.json' \
-  'if: steps.deploy.outcome == '\''success'\'''; do
+  'if: steps.deploy.outcome == '\''success'\'' || steps.previous.outputs.recovered == '\''true'\''' \
+  'continue-on-error: true' \
+  'steps.archive.outcome == '\''failure'\''' \
+  'SEPOLIA_VERIFIED_ARCHIVE_FAILURE=' \
+  'if: steps.previous.outputs.recovered != '\''true'\''' \
+  'recover-sepolia-deployment.sh'; do
   if ! grep -Fq -- "$workflow_feature" "$WORKFLOW_FILE"; then
     echo "FAIL: the Sepolia workflow is missing persisted-record behavior: $workflow_feature" >&2
     exit 1
   fi
 done
+
+recovery_case="$TEMP_DIR/recovery"
+mkdir -p "$recovery_case"
+: > "$recovery_case/outputs.txt"
+printf 'deploy\tFail clearly if verified deployment archiving fails\t2026-10-04T12:00:00Z\tSEPOLIA_VERIFIED_ARCHIVE_FAILURE={"schema_version":1,"chain_id":"11155111","contract_address":"%s","transaction_hash":"%s","run_id":"4242","commit_sha":"abcdef0123456789abcdef0123456789abcdef01","verified_at":"2026-10-04T11:59:00Z"}\n' \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" \
+  > "$recovery_case/failed-run.log"
+if ! bash "$SCRIPT_DIR/recover-sepolia-deployment.sh" \
+  "$recovery_case/failed-run.log" \
+  5252 \
+  "$recovery_case/outputs.txt" \
+  "$recovery_case/deployment-record.json"; then
+  echo "FAIL: a verified deployment could not be recovered from an archive-failure log" >&2
+  exit 1
+fi
+for expected in \
+  'chain_id=11155111' \
+  "contract_address=$EXPECTED_DEPLOYED_ADDRESS" \
+  "transaction_hash=$EXPECTED_TRANSACTION_HASH" \
+  'run_id=4242' \
+  'commit_sha=abcdef0123456789abcdef0123456789abcdef01' \
+  'recovered=true'; do
+  if ! grep -Fqx -- "$expected" "$recovery_case/outputs.txt"; then
+    echo "FAIL: recovered workflow outputs are missing: $expected" >&2
+    cat "$recovery_case/outputs.txt" >&2
+    exit 1
+  fi
+done
+if ! jq -e \
+  --arg address "$EXPECTED_DEPLOYED_ADDRESS" \
+  --arg transaction "$EXPECTED_TRANSACTION_HASH" \
+  '.schema_version == 1 and .chain_id == "11155111" and
+   .contract_address == $address and .transaction_hash == $transaction and
+   .run_id == "4242" and .archive_run_id == "5252" and
+   .commit_sha == "abcdef0123456789abcdef0123456789abcdef01"' \
+  "$recovery_case/deployment-record.json" > /dev/null; then
+  echo "FAIL: the recovered deployment record did not preserve the verified details and original run" >&2
+  cat "$recovery_case/deployment-record.json" >&2
+  exit 1
+fi
+if grep -Fq "$TEST_PRIVATE_KEY" "$recovery_case/deployment-record.json"; then
+  echo "FAIL: recovering the archived deployment exposed a signing key" >&2
+  exit 1
+fi
+echo "PASS: a verified deployment is loaded from an archive-failure log without another deployment"
+
+printf 'deploy\tRun deployment\t2026-10-04T12:00:00Z\tDeployment failed before artifact upload\n' \
+  > "$recovery_case/no-marker.log"
+if bash "$SCRIPT_DIR/recover-sepolia-deployment.sh" \
+  "$recovery_case/no-marker.log" \
+  5253 \
+  "$recovery_case/no-marker-outputs.txt" \
+  "$recovery_case/no-marker-record.json"; then
+  echo "FAIL: a run without an archive-failure marker was treated as a recoverable deployment" >&2
+  exit 1
+else
+  recovery_status=$?
+  if [[ "$recovery_status" -ne 4 ]]; then
+    echo "FAIL: a run without an archive-failure marker did not return the distinct no-marker status" >&2
+    exit 1
+  fi
+fi
+echo "PASS: a failed run without the archive marker is not mistaken for a verified deployment"
 
 run_deploy_case() {
   local name="$1"

@@ -18,9 +18,9 @@ jobs:
     timeout-minutes: 30
     environment: sepolia
     outputs:
-      chain_id: ${{ steps.deploy.outputs.chain_id }}
-      contract_address: ${{ steps.deploy.outputs.contract_address }}
-      transaction_hash: ${{ steps.deploy.outputs.transaction_hash }}
+      chain_id: ${{ steps.deploy.outputs.chain_id || steps.previous.outputs.chain_id }}
+      contract_address: ${{ steps.deploy.outputs.contract_address || steps.previous.outputs.contract_address }}
+      transaction_hash: ${{ steps.deploy.outputs.transaction_hash || steps.previous.outputs.transaction_hash }}
       previous_chain_id: ${{ steps.previous.outputs.chain_id }}
       previous_contract_address: ${{ steps.previous.outputs.contract_address }}
       previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}
@@ -35,51 +35,81 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous_run_id="$(gh run list \
+          run_entries="$(gh run list \
             --workflow deploy-sepolia.yml \
             --branch main \
-            --status success \
-            --limit 1 \
-            --json databaseId \
-            --jq '.[0].databaseId // empty')"
+            --limit 20 \
+            --json databaseId,conclusion \
+            --jq '.[] | [.databaseId, (.conclusion // "")] | @tsv')"
 
-          if [[ -z "$previous_run_id" ]]; then
+          if [[ -z "$run_entries" ]]; then
             echo "No previous successful Sepolia deployment run was found."
             exit 0
           fi
 
-          artifact_count="$(gh api \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${previous_run_id}/artifacts" \
-            --jq '[.artifacts[] | select(.name == "verified-sepolia-deployment" and .expired == false)] | length')"
-          if [[ "$artifact_count" == "0" ]]; then
-            echo "The latest successful run has no saved deployment record yet."
-            exit 0
-          fi
+          while IFS=$'\t' read -r previous_run_id previous_conclusion; do
+            [[ -n "$previous_run_id" ]] || continue
+            [[ "$previous_run_id" != "$GITHUB_RUN_ID" ]] || continue
 
-          record_dir="$RUNNER_TEMP/previous-sepolia-deployment"
-          mkdir -p "$record_dir"
-          gh run download "$previous_run_id" \
-            --name verified-sepolia-deployment \
-            --dir "$record_dir"
-          record_path="$record_dir/deployment-record.json"
+            if [[ "$previous_conclusion" == "failure" ]]; then
+              previous_log="$RUNNER_TEMP/sepolia-run-${previous_run_id}.log"
+              if ! gh run view "$previous_run_id" --log > "$previous_log"; then
+                echo "Could not inspect a previous Sepolia run before deciding whether another deployment is needed." >&2
+                exit 1
+              fi
 
-          jq -e --arg run_id "$previous_run_id" '
-            .schema_version == 1 and
-            .chain_id == "11155111" and
-            .run_id == $run_id and
-            (.contract_address | type == "string" and test("^0x[[:xdigit:]]{40}$")) and
-            (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$"))
-          ' "$record_path" > /dev/null
+              if bash ./contracts/scripts/recover-sepolia-deployment.sh \
+                "$previous_log" \
+                "$GITHUB_RUN_ID" \
+                "$GITHUB_OUTPUT" \
+                contracts/deployment-record.json; then
+                echo "Loaded the verified deployment left behind by failed artifact archiving in run $previous_run_id."
+                exit 0
+              else
+                recovery_status=$?
+                if [[ "$recovery_status" -ne 4 ]]; then
+                  exit "$recovery_status"
+                fi
+              fi
+            elif [[ "$previous_conclusion" == "success" ]]; then
+              artifact_count="$(gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${previous_run_id}/artifacts" \
+                --jq '[.artifacts[] | select(.name == "verified-sepolia-deployment" and .expired == false)] | length')"
+              if [[ "$artifact_count" == "0" ]]; then
+                echo "The latest successful run has no saved deployment record yet."
+                exit 0
+              fi
 
-          {
-            printf 'chain_id=%s\n' "$(jq -r '.chain_id' "$record_path")"
-            printf 'contract_address=%s\n' "$(jq -r '.contract_address' "$record_path")"
-            printf 'transaction_hash=%s\n' "$(jq -r '.transaction_hash' "$record_path")"
-            printf 'run_id=%s\n' "$(jq -r '.run_id' "$record_path")"
-            printf 'commit_sha=%s\n' "$(jq -r '.commit_sha // empty' "$record_path")"
-            printf 'record_path=%s\n' "$record_path"
-          } >> "$GITHUB_OUTPUT"
-          echo "Loaded verified deployment metadata from successful run $previous_run_id."
+              record_dir="$RUNNER_TEMP/previous-sepolia-deployment"
+              mkdir -p "$record_dir"
+              gh run download "$previous_run_id" \
+                --name verified-sepolia-deployment \
+                --dir "$record_dir"
+              record_path="$record_dir/deployment-record.json"
+
+              jq -e --arg run_id "$previous_run_id" '
+                .schema_version == 1 and
+                .chain_id == "11155111" and
+                (.run_id == $run_id or .archive_run_id == $run_id) and
+                (.contract_address | type == "string" and test("^0x[[:xdigit:]]{40}$")) and
+                (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$"))
+              ' "$record_path" > /dev/null
+
+              {
+                printf 'chain_id=%s\n' "$(jq -r '.chain_id' "$record_path")"
+                printf 'contract_address=%s\n' "$(jq -r '.contract_address' "$record_path")"
+                printf 'transaction_hash=%s\n' "$(jq -r '.transaction_hash' "$record_path")"
+                printf 'run_id=%s\n' "$(jq -r '.run_id' "$record_path")"
+                printf 'commit_sha=%s\n' "$(jq -r '.commit_sha // empty' "$record_path")"
+                printf 'record_path=%s\n' "$record_path"
+                printf 'recovered=false\n'
+              } >> "$GITHUB_OUTPUT"
+              echo "Loaded verified deployment metadata from successful run $previous_run_id."
+              exit 0
+            fi
+          done <<< "$run_entries"
+
+          echo "No previous successful deployment record or unarchived verified deployment was found."
 
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
@@ -92,6 +122,7 @@ jobs:
 
       - name: Run preflight, deploy, and verify the Sepolia deployment
         id: deploy
+        if: steps.previous.outputs.recovered != 'true'
         working-directory: contracts
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
@@ -100,10 +131,23 @@ jobs:
         run: ./scripts/deploy-sepolia.sh
 
       - name: Archive verified deployment record
-        if: steps.deploy.outcome == 'success'
+        id: archive
+        if: steps.deploy.outcome == 'success' || steps.previous.outputs.recovered == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: verified-sepolia-deployment
           path: contracts/deployment-record.json
           if-no-files-found: error
           retention-days: 90
+
+      - name: Fail clearly if verified deployment archiving fails
+        if: steps.archive.outcome == 'failure'
+        working-directory: contracts
+        env:
+          SEPOLIA_DEPLOYMENT_RECORD: deployment-record.json
+        run: |
+          record="$(jq -ce . "$SEPOLIA_DEPLOYMENT_RECORD")"
+          printf 'SEPOLIA_VERIFIED_ARCHIVE_FAILURE=%s\n' "$record"
+          echo "::error::The Sepolia deployment was verified, but GitHub could not archive its recovery record."
+          exit 1
