@@ -1078,6 +1078,57 @@ class TeamAlertDeliveryTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertEqual(stderr.getvalue(), "")
 
+    def test_retry_after_network_failure_still_requires_exact_acknowledgement(self):
+        failures = (
+            (
+                "connection refused",
+                URLError(
+                    ConnectionRefusedError(
+                        111, f"Connection refused for {WEBHOOK_URL}"
+                    )
+                ),
+            ),
+            (
+                "DNS lookup failed",
+                URLError(
+                    socket.gaierror(
+                        -2, f"Name or service not known: {WEBHOOK_URL}"
+                    )
+                ),
+            ),
+        )
+        for failure_name, failure in failures:
+            with self.subTest(failure=failure_name):
+                response = Mock()
+                response.getcode.return_value = 200
+                response.read.return_value = b"not_ok"
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                opener = Mock()
+                opener.open.side_effect = [failure, response]
+                stdout = StringIO()
+                stderr = StringIO()
+
+                with patch("team_alert.build_opener", return_value=opener), patch(
+                    "team_alert.time.sleep"
+                ) as sleep, redirect_stdout(stdout), redirect_stderr(stderr):
+                    result = self.run_send()
+
+                self.assertEqual(result, 1)
+                self.assertEqual(opener.open.call_count, 2)
+                sleep.assert_called_once_with(0.25)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(
+                    stderr.getvalue().strip(),
+                    "The alert provider returned an unexpected "
+                    "acknowledgement (HTTP 200); "
+                    "webhook details were withheld.",
+                )
+                self.assertNotIn(
+                    WEBHOOK_URL,
+                    stdout.getvalue() + stderr.getvalue(),
+                )
+
     def test_each_provider_success_acknowledgement_is_quiet(self):
         expected_responses = {
             "slack": (200, b"ok"),
