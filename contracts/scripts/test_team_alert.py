@@ -829,6 +829,35 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             ):
                 return main()
 
+    def test_invalid_json_payloads_fail_before_opening_the_webhook(self):
+        invalid_payloads = (
+            ("empty", b""),
+            ("malformed", b'{"text":"private alert content"'),
+            ("non-standard constant", b'{"text":NaN}'),
+        )
+        for case, payload in invalid_payloads:
+            with self.subTest(case=case):
+                self.payload_path.write_bytes(payload)
+                stdout = StringIO()
+                stderr = StringIO()
+                with patch("team_alert.build_opener") as mocked_build_opener:
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        result = self.run_send()
+
+                self.assertEqual(result, 1)
+                mocked_build_opener.assert_not_called()
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(
+                    stderr.getvalue().strip(),
+                    "Failed to deliver the alert; webhook details were withheld.",
+                )
+                self.assertNotIn(WEBHOOK_URL, stdout.getvalue() + stderr.getvalue())
+                if payload:
+                    self.assertNotIn(
+                        payload.decode("utf-8", errors="replace"),
+                        stdout.getvalue() + stderr.getvalue(),
+                    )
+
     def test_http_error_reports_only_the_provider_status_not_webhook_details(self):
         http_error = HTTPError(
             WEBHOOK_URL,

@@ -71,6 +71,11 @@ def _report_delivery_diagnostic(message, status_code=None):
     )
 
 
+def _reject_nonstandard_json_constant(_constant):
+    """Reject JavaScript constants that Python's JSON decoder accepts by default."""
+    raise ValueError("Non-standard JSON constants are not valid.")
+
+
 def validate_configuration(provider_value, webhook_value):
     """Validate alert settings without returning or printing the webhook URL."""
     provider = (provider_value or "").strip().lower()
@@ -507,6 +512,7 @@ def deliver_webhook(provider, webhook_url, payload_path):
     try:
         with open(payload_path, "rb") as payload_file:
             payload = payload_file.read()
+        json.loads(payload, parse_constant=_reject_nonstandard_json_constant)
         request = Request(
             webhook_url,
             data=payload,
@@ -522,6 +528,7 @@ def deliver_webhook(provider, webhook_url, payload_path):
         http.client.HTTPException,
         OSError,
         ValueError,
+        RecursionError,
     ):
         print(DELIVERY_ERROR, file=sys.stderr)
         return False
