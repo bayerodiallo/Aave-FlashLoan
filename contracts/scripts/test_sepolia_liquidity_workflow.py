@@ -65,6 +65,26 @@ def concurrency_group(workflow):
     return group
 
 
+def workflow_step_script(workflow, step_name):
+    step_header = f"      - name: {step_name}\n"
+    step_start = workflow.index(step_header) + len(step_header)
+    step_end = workflow.find("\n      - name:", step_start)
+    if step_end < 0:
+        step_end = len(workflow)
+    step = workflow[step_start:step_end]
+    run_header = "        run: |\n"
+    run_start = step.find(run_header)
+    if run_start < 0:
+        raise AssertionError(f"Workflow step {step_name!r} has no run script")
+    script_start = run_start + len(run_header)
+    script_lines = []
+    for line in step[script_start:].splitlines():
+        if line and not line.startswith("          "):
+            break
+        script_lines.append(line[10:] if line else "")
+    return "\n".join(script_lines) + "\n"
+
+
 def evaluate_condition(
     condition,
     *,
@@ -224,6 +244,38 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertIn("per_page=1", watchdog)
         self.assertIn('MAX_AGE_HOURS: "8"', watchdog)
         self.assertIn("workflow_runs[0].updated_at", watchdog)
+        self.assertIn("if last_success=\"$(gh api", watchdog)
+        self.assertIn('echo "verification_failed=true" >> "$GITHUB_OUTPUT"', watchdog)
+        self.assertIn(
+            "steps.heartbeat.outputs.verification_failed != 'true'",
+            watchdog,
+        )
+        self.assertIn(
+            "steps.heartbeat.outputs.verification_failed == 'true'",
+            watchdog,
+        )
+        self.assertIn("--kind heartbeat-verification-failure", watchdog)
+        self.assertIn(
+            "Send the heartbeat-verification failure alert",
+            watchdog,
+        )
+        verification_send = workflow_step_script(
+            watchdog,
+            "Send the heartbeat-verification failure alert",
+        )
+        self.assertIn(
+            "steps.heartbeat.outputs.verification_failed == 'true'",
+            watchdog,
+        )
+        self.assertIn("--send", verification_send)
+        self.assertIn(
+            "sepolia-heartbeat-verification-failure-alert.json",
+            verification_send,
+        )
+        self.assertIn(
+            "sepolia-heartbeat-verification-failure-alert.json",
+            watchdog,
+        )
         self.assertIn(
             "HEARTBEAT_MISSING: ${{ steps.heartbeat.outputs.missing }}",
             watchdog,
@@ -244,6 +296,57 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             "/actions/workflows/check-sepolia-liquidity.yml",
             watchdog,
         )
+
+    def test_watchdog_distinguishes_github_api_failure_from_missing_heartbeat(self):
+        watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
+        script = workflow_step_script(
+            watchdog,
+            "Check the latest successful scheduled monitor run",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bin_dir = Path(temp_dir) / "bin"
+            bin_dir.mkdir()
+            output_path = Path(temp_dir) / "github-output.txt"
+            gh_path = bin_dir / "gh"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PATH": f"{bin_dir}{os.pathsep}{environment['PATH']}",
+                    "GITHUB_OUTPUT": str(output_path),
+                    "GITHUB_REPOSITORY": "example/project",
+                    "MAX_AGE_HOURS": "8",
+                }
+            )
+
+            gh_path.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            gh_path.chmod(0o755)
+            api_error = subprocess.run(
+                ["bash", "-c", script],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(api_error.returncode, 0, api_error.stderr)
+            self.assertIn("verification_failed=true\n", output_path.read_text())
+            self.assertNotIn("missing=true", output_path.read_text())
+            self.assertIn("could not be verified", api_error.stderr)
+
+            gh_path.write_text("#!/bin/sh\nprintf '\\n'\n", encoding="utf-8")
+            output_path.write_text("", encoding="utf-8")
+            empty_success = subprocess.run(
+                ["bash", "-c", script],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(empty_success.returncode, 0, empty_success.stderr)
+            output = output_path.read_text(encoding="utf-8")
+            self.assertIn("verification_failed=false\n", output)
+            self.assertIn("missing=true\n", output)
 
     def run_history_workflow(self, script, environment, project_dir):
         return subprocess.run(

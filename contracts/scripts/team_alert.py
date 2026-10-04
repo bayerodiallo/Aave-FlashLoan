@@ -405,6 +405,35 @@ def build_missing_heartbeat_payload(
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
+def build_heartbeat_verification_failure_payload(provider, workflow_url):
+    text = (
+        "Sepolia scheduled monitor heartbeat could not be verified: the "
+        "watchdog could not query GitHub Actions for the latest successful "
+        "scheduled run. This does not confirm that the heartbeat is missing. "
+        "Check GitHub API availability and watchdog permissions. "
+        f"Open the affected workflow: {workflow_url}"
+    )
+    if provider == "slack":
+        return {"text": text}
+    if provider == "discord":
+        return {"content": text}
+    if provider == "teams":
+        teams_text = (
+            "Sepolia scheduled monitor heartbeat could not be verified: the "
+            "watchdog could not query GitHub Actions for the latest successful "
+            "scheduled run. This does not confirm that the heartbeat is "
+            "missing. Check GitHub API availability and watchdog permissions. "
+            f"[Open the affected workflow]"
+            f"({html.escape(workflow_url, quote=True)})."
+        )
+        return _teams_card(
+            "Sepolia monitor heartbeat could not be verified",
+            teams_text,
+            "EAAA08",
+        )
+    raise AlertConfigurationError(PROVIDER_ERROR)
+
+
 def build_heartbeat_recovery_payload(
     provider, last_successful_run_at, workflow_url
 ):
@@ -540,6 +569,7 @@ def main():
             "freshness",
             "missing-heartbeat",
             "heartbeat-recovery",
+            "heartbeat-verification-failure",
             "heartbeat",
         ),
     )
@@ -670,6 +700,11 @@ def main():
             payload = build_heartbeat_recovery_payload(
                 provider,
                 os.environ["LAST_SUCCESSFUL_RUN_AT"],
+                os.environ["MONITORED_WORKFLOW_URL"],
+            )
+        elif args.kind == "heartbeat-verification-failure":
+            payload = build_heartbeat_verification_failure_payload(
+                provider,
                 os.environ["MONITORED_WORKFLOW_URL"],
             )
         elif args.kind == "missing-heartbeat":

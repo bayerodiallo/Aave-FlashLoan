@@ -21,6 +21,7 @@ from team_alert import (
     assess_history_freshness,
     build_failure_payload,
     build_heartbeat_recovery_payload,
+    build_heartbeat_verification_failure_payload,
     build_missing_heartbeat_payload,
     build_recovery_payload,
     build_stale_payload,
@@ -156,6 +157,72 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 self.assertIn("2026-10-02T00:00:00Z", message)
                 self.assertIn(workflow_url, message)
                 self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+    def test_heartbeat_verification_failure_payloads_are_distinct_and_actionable(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        for provider, message_key in (
+            ("slack", "text"),
+            ("discord", "content"),
+            ("teams", "text"),
+        ):
+            with self.subTest(provider=provider):
+                payload = build_heartbeat_verification_failure_payload(
+                    provider,
+                    workflow_url,
+                )
+                message = payload[message_key]
+                self.assertIn("heartbeat could not be verified", message)
+                self.assertIn(
+                    "does not confirm that the heartbeat is missing",
+                    message,
+                )
+                self.assertIn("GitHub API availability", message)
+                self.assertIn(workflow_url, message)
+                self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+    def test_heartbeat_verification_failure_cli_writes_an_actionable_payload(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "payload.json"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                    "MONITORED_WORKFLOW_URL": workflow_url,
+                }
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "heartbeat-verification-failure",
+                    "--output",
+                    str(output_path),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_json = output_path.read_text(encoding="utf-8")
+            payload = json.loads(payload_json)
+            self.assertIn("heartbeat could not be verified", payload["text"])
+            self.assertIn(
+                "does not confirm that the heartbeat is missing",
+                payload["text"],
+            )
+            self.assertIn(workflow_url, payload["text"])
+            self.assertNotIn(WEBHOOK_URL, payload_json)
 
     def test_missing_heartbeat_cli_writes_an_actionable_payload(self):
         workflow_url = (
@@ -1058,6 +1125,38 @@ class TeamAlertDeliveryTests(unittest.TestCase):
             HTTPRedirectHandler,
         )
         response.read.assert_called_once_with(3)
+
+    def test_heartbeat_verification_failure_alert_is_sent(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        payload = build_heartbeat_verification_failure_payload(
+            "slack",
+            workflow_url,
+        )
+        self.payload_path.write_text(json.dumps(payload), encoding="utf-8")
+        response = Mock()
+        response.getcode.return_value = 200
+        response.read.return_value = b"ok"
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        opener = Mock()
+        opener.open.return_value = response
+        stdout = StringIO()
+        stderr = StringIO()
+
+        with patch("team_alert.build_opener", return_value=opener):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                result = self.run_send()
+
+        self.assertEqual(result, 0)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.data, json.dumps(payload).encode("utf-8"))
+        self.assertIn(workflow_url, request.data.decode("utf-8"))
 
 
 if __name__ == "__main__":

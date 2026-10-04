@@ -65,14 +65,20 @@ jobs:
           MAX_AGE_HOURS: "8"
         run: |
           set -euo pipefail
-          last_success="$(gh api \
-            --method GET \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/check-sepolia-liquidity.yml/runs" \
-            -f branch=main \
-            -f event=schedule \
-            -f status=success \
-            -F per_page=1 \
-            --jq '.workflow_runs[0].updated_at // empty')"
+          if last_success="$(gh api \
+              --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/check-sepolia-liquidity.yml/runs" \
+              -f branch=main \
+              -f event=schedule \
+              -f status=success \
+              -F per_page=1 \
+              --jq '.workflow_runs[0].updated_at // empty')"; then
+            echo "verification_failed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "GitHub API request failed; heartbeat status could not be verified." >&2
+            echo "verification_failed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if [ -z "$last_success" ]; then
             echo "last_successful_run_at=" >> "$GITHUB_OUTPUT"
@@ -109,6 +115,7 @@ jobs:
 
       - name: Assess heartbeat alert transition
         id: transition
+        if: steps.heartbeat.outputs.verification_failed != 'true'
         env:
           RUNNER_TEMP: ${{ runner.temp }}
           HEARTBEAT_MISSING: ${{ steps.heartbeat.outputs.missing }}
@@ -118,6 +125,28 @@ jobs:
             --missing "$HEARTBEAT_MISSING" \
             --state "$RUNNER_TEMP/sepolia-heartbeat-alert-state.json" \
             --github-output "$GITHUB_OUTPUT"
+
+      - name: Prepare a heartbeat-verification failure alert
+        if: steps.heartbeat.outputs.verification_failed == 'true'
+        env:
+          TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          MONITORED_WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/check-sepolia-liquidity.yml
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --kind heartbeat-verification-failure \
+            --output "$RUNNER_TEMP/sepolia-heartbeat-verification-failure-alert.json"
+
+      - name: Send the heartbeat-verification failure alert
+        if: steps.heartbeat.outputs.verification_failed == 'true'
+        env:
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --send \
+            --input "$RUNNER_TEMP/sepolia-heartbeat-verification-failure-alert.json"
 
       - name: Prepare a missing-heartbeat alert
         if: steps.transition.outputs.heartbeat_alert_due == 'true'
@@ -168,7 +197,7 @@ jobs:
             --input "$RUNNER_TEMP/sepolia-heartbeat-recovered-alert.json"
 
       - name: Save heartbeat alert state for the next check
-        if: success()
+        if: success() && steps.heartbeat.outputs.verification_failed != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sepolia-heartbeat-alert-state
