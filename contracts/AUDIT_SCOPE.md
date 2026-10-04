@@ -14,22 +14,22 @@ remains blocked until an independent audit and remediation review are complete.
 
 ### Foundry run on the target revision
 
-On 2026-10-03, `forge test --use "$(command -v solc)" --offline` was run in an
-isolated detached worktree at the exact target commit
-`dd17568bdcd1af43d31e4f16f1d96a629354e6cc`. Compilation with Solidity 0.8.28
-succeeded.
+On 2026-10-04, `forge test --use "$(command -v solc)"` was run in an isolated
+detached worktree at the exact target commit
+`dd17568bdcd1af43d31e4f16f1d96a629354e6cc`, using the workspace's
+`SEPOLIA_RPC_URL` secret. Compilation with Solidity 0.8.28 succeeded.
 
-- **11 passed, 2 failed, 13 total, 0 skipped.**
+- **13 passed, 0 failed, 13 total, 0 skipped.**
 - All 8 offline mock-based unit tests passed.
-- Three non-RPC checks in the Sepolia integration suite passed.
-- The following integration tests failed while reading the missing
-  `SEPOLIA_RPC_URL` environment variable:
-  - `testCurrentSepoliaPoolQuoteMeetsMinimum()`
-  - `testRealSwapRouter02RouteAndAavePositionAccounting()`
-- The RPC-dependent integration verification is incomplete. Do not proceed to
-  an independent audit until both tests are rerun successfully with a suitable
-  archive-capable Sepolia RPC URL. No wallet key was read, and no transaction
-  was signed or broadcast.
+- All 5 Sepolia integration tests passed, including the current-pool quote
+  check and the Aave/SwapRouter02 fork accounting regression.
+- The two RPC-dependent tests that previously stopped because the secret was
+  unavailable now pass. The secret value is not recorded here.
+- No wallet key was read and no live transaction was signed or broadcast. The
+  protocol operation in the regression runs only on Foundry's local fork.
+
+Passing Foundry tests do not constitute an independent audit or authorize
+mainnet use.
 
 ### Historical checks from commit 80e4d7f
 

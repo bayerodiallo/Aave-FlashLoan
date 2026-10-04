@@ -124,7 +124,7 @@
         <p class="meta">
           Révision Foundry testée :
           <code>dd17568bdcd1af43d31e4f16f1d96a629354e6cc</code>
-          (worktree détaché) · 3 octobre 2026 · Solidity 0.8.28
+          (worktree détaché) · 4 octobre 2026 · Solidity 0.8.28
         </p>
       </header>
 
@@ -144,11 +144,13 @@
         <p>
           Les tests Foundry ont été lancés sur la révision exacte
           <code>dd17568bdcd1af43d31e4f16f1d96a629354e6cc</code> :
-          <strong>11 réussis, 2 échoués sur 13</strong>. Les 8 tests unitaires
-          mockés passent; trois contrôles d’intégration passent. Deux tests
-          d’intégration s’arrêtent faute de variable
-          <code>SEPOLIA_RPC_URL</code>. La vérification RPC reste incomplète et
-          l’audit ne doit pas commencer avant que ces deux tests passent.
+          <strong>13 réussis, 0 échoué sur 13</strong>. Les 8 tests unitaires
+          mockés et les 5 tests d’intégration Sepolia passent, y compris les
+          deux tests RPC auparavant bloqués. Le secret
+          <code>SEPOLIA_RPC_URL</code> a été utilisé sans enregistrer sa valeur.
+          Aucun wallet n’a signé ni diffusé de transaction; l’opération Aave a
+          été exécutée uniquement sur le fork Foundry local. Cela ne constitue
+          pas un audit indépendant.
           Les résultats des tests opérationnels et scanners ci-dessous sont
           historiques : ils ont été relevés sur
           <code>80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c</code>, pas sur
@@ -212,7 +214,7 @@
         <h2>Constats à remettre à l’auditeur</h2>
 
         <article class="finding resolved">
-          <span class="badge">PRE-01 · Résultat historique — 80e4d7f</span>
+          <span class="badge green">PRE-01 · Revérifié sur dd17568</span>
           <h3>Le contrôle live Sepolia termine maintenant la lecture du quote</h3>
           <p>
             Lors des vérifications précédentes, la cause confirmée était l’appel
@@ -222,17 +224,16 @@
             vérifiait le seuil.
           </p>
           <p>
-            Les tests live et fork historique passaient ensemble sur
-            <code>80e4d7f</code>, mais ne sont pas validés sur
-            <code>dd17568</code>. Au bloc <code>11831231</code>, le quote observé
-            est <code>0.387834796591938661 LINK</code> par DAI pour un seuil de
-            <code>0.3 LINK</code>. Ce résultat est une observation ponctuelle,
-            pas une garantie de liquidité ni de prix futurs.
+            Les tests de quote live et de comptabilité Aave/SwapRouter02
+            réussissent maintenant sur <code>dd17568</code>. La mesure numérique
+            au bloc <code>11831231</code> reste un résultat historique de
+            <code>80e4d7f</code> : <code>0.387834796591938661 LINK</code> par
+            DAI pour un seuil de <code>0.3 LINK</code>. Ce résultat ponctuel ne
+            garantit pas la liquidité ni les prix futurs.
           </p>
           <p>
-            <strong>État :</strong> résultat historique, non revérifié ici.
-            Le test actuel qui interroge le Pool et QuoterV2 nécessite
-            <code>SEPOLIA_RPC_URL</code> et a échoué à sa lecture.
+            <strong>État :</strong> le contrôle actuel du Pool et de QuoterV2
+            passe sur <code>dd17568</code> avec <code>SEPOLIA_RPC_URL</code>.
           </p>
         </article>
 
@@ -331,8 +332,8 @@
             </tr>
             <tr>
               <td>Suite d’intégration Sepolia sur dd17568</td>
-              <td><span class="badge">3 réussis · 2 échoués</span></td>
-              <td>Deux tests RPC bloqués par l’absence de <code>SEPOLIA_RPC_URL</code>; voir la liste ci-dessous.</td>
+              <td><span class="badge green">5 réussis · 0 échoué</span></td>
+              <td>Quote courant, Pool Aave, fork historique et vérifications de seuil; aucun broadcast.</td>
             </tr>
             <tr>
               <td>Mesure live au bloc 11831231</td>
@@ -381,24 +382,31 @@
           des différences sur l’ancien snapshot. Cette commande n’a pas été
           relancée sur <code>dd17568</code>.
         </p>
-        <h3>Tests Foundry échoués — bloquants avant audit</h3>
+        <h3>Résultats détaillés des tests Foundry</h3>
+        <p><strong>Tests unitaires mockés — 8 réussis, 0 échoué :</strong></p>
         <ul>
-          <li>
-            <code>testCurrentSepoliaPoolQuoteMeetsMinimum()</code> —
-            <code>SEPOLIA_RPC_URL</code> manquante lors de
-            <code>vm.envString</code>.
-          </li>
-          <li>
-            <code>testRealSwapRouter02RouteAndAavePositionAccounting()</code> —
-            <code>SEPOLIA_RPC_URL</code> manquante lors de
-            <code>vm.envString</code>.
-          </li>
+          <li><code>testAddsCollateralAndLeavesVariableDebt()</code> — gas 250789</li>
+          <li><code>testConstructorRejectsNonSepoliaChain()</code> — gas 41774</li>
+          <li><code>testRejectsPathWithWrongEndpoints()</code> — gas 18871</li>
+          <li><code>testRevertsWhenDeadlineExpiresBeforeFlashLoanCallback()</code> — gas 132431</li>
+          <li><code>testRevertsWhenDeadlineHasPassed()</code> — gas 17434</li>
+          <li><code>testRevertsWhenHealthFactorIsBelowRequestedMinimum()</code> — gas 248230</li>
+          <li><code>testRevertsWhenSwapOutputMissesMinimum()</code> — gas 172608</li>
+          <li><code>testRevertsWithoutCreditDelegation()</code> — gas 278041</li>
+        </ul>
+        <p><strong>Tests d’intégration Sepolia — 5 réussis, 0 échoué :</strong></p>
+        <ul>
+          <li><code>testCurrentSepoliaCheckAcceptsMinimumQuote()</code> — gas 837</li>
+          <li><code>testCurrentSepoliaCheckRejectsMissingLiquidity()</code> — gas 3879</li>
+          <li><code>testCurrentSepoliaCheckRejectsQuoteBelowMinimum()</code> — gas 3857</li>
+          <li><code>testCurrentSepoliaPoolQuoteMeetsMinimum()</code> — gas 123758</li>
+          <li><code>testRealSwapRouter02RouteAndAavePositionAccounting()</code> — gas 2041292</li>
         </ul>
         <p>
-          Aucun de ces deux tests n’a pu exécuter son scénario réseau.
-          L’intégration Sepolia n’est donc pas entièrement vérifiée sur
-          <code>dd17568</code>; ne pas passer à l’audit avant de les relancer
-          avec une URL RPC d’archive appropriée.
+          L’URL RPC a été fournie par le secret du workspace; sa valeur n’est
+          ni affichée ni enregistrée. Les transactions de test ont été
+          simulées sur le fork local Foundry, sans signature ni diffusion vers
+          Sepolia.
         </p>
       </section>
 
@@ -416,7 +424,7 @@
       <section>
         <h2>Recommandations avant remise finale</h2>
         <ol>
-          <li>Résoudre l’absence de <code>SEPOLIA_RPC_URL</code> et faire passer les deux tests Foundry bloquants avant de remettre cette révision à l’auditeur.</li>
+          <li>Faire examiner indépendamment cette révision et ses hypothèses; les tests Foundry passants ne constituent pas un audit.</li>
           <li>Remettre à l’auditeur cette révision exacte, le fichier <code>AUDIT_SCOPE.md</code>, ce rapport et les commandes de test reproductibles.</li>
           <li>Demander une revue explicite du callback Aave, de la délégation variable, du calcul du Health Factor, de la comptabilité par delta de solde, du chemin Uniswap et des tokens non standards.</li>
           <li>Faire confirmer les adresses des dépendances, la stratégie de gestion des clés et l’usage prévu des routes caller-supplied.</li>
@@ -428,14 +436,13 @@
       <section>
         <h2>Conclusion</h2>
         <p>
-          Sur <code>dd17568</code>, Foundry compile le projet; 11 tests passent
-          et 2 tests d’intégration échouent parce que
-          <code>SEPOLIA_RPC_URL</code> n’est pas définie. Les contrôles
-          opérationnels et scanners cités dans ce rapport sont historiques et
-          proviennent de <code>80e4d7f</code>. La vérification de la révision
-          cible est donc incomplète : ne pas passer à l’audit avant que les deux
-          tests RPC passent. Aucun déploiement n’a été effectué. Le contrat
-          reste non audité, non certifié et interdit pour des fonds réels.
+          Sur <code>dd17568</code>, la compilation et les 13 tests Foundry
+          réussissent, y compris les contrôles RPC de Sepolia et l’exécution
+          simulée Aave/SwapRouter02 sur fork local. Les contrôles opérationnels
+          et scanners cités dans ce rapport restent historiques et proviennent
+          de <code>80e4d7f</code>. Aucun audit indépendant ni déploiement n’a été
+          effectué. Le contrat reste non audité, non certifié et interdit pour
+          des fonds réels.
         </p>
       </section>
 

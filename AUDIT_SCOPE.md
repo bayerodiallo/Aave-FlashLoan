@@ -64,22 +64,20 @@ and design mockup artifact are not part of this smart-contract review.
 
 ## Foundry verification on the target revision
 
-On 2026-10-03, `forge test --use "$(command -v solc)" --offline` ran in an
-isolated detached worktree pinned to
-`dd17568bdcd1af43d31e4f16f1d96a629354e6cc` (`dd17568`). Result: **11 passed,
-2 failed, 13 total, 0 skipped**. All 8 mock-based unit tests passed, as did 3
-non-RPC checks in the Sepolia integration suite.
+On 2026-10-04, `forge test --use "$(command -v solc)"` ran in an isolated
+detached worktree pinned to
+`dd17568bdcd1af43d31e4f16f1d96a629354e6cc` (`dd17568`), using the workspace's
+`SEPOLIA_RPC_URL` secret. Result: **13 passed, 0 failed, 13 total, 0 skipped**.
+All 8 mock-based unit tests and all 5 Sepolia integration tests passed,
+including the two RPC-dependent tests that had previously stopped because the
+secret was unavailable.
 
-These two integration tests failed because `SEPOLIA_RPC_URL` was not set:
-
-- `testCurrentSepoliaPoolQuoteMeetsMinimum()`
-- `testRealSwapRouter02RouteAndAavePositionAccounting()`
-
-The RPC-dependent checks remain incomplete. **Do not proceed to an audit until
-both tests pass** with a suitable archive-capable Sepolia RPC URL. The broader
-operational checks in the linked report are historical results from commit
-`80e4d7f`; they were not rerun on `dd17568`. No wallet key was read and no
-transaction was signed or broadcast.
+No wallet key was read or included, and no live transaction was signed or
+broadcast; the Aave/SwapRouter02 operation ran on Foundry's local fork. The
+secret value is not stored in this document. The broader operational checks in
+the linked report remain historical results from commit `80e4d7f`; they were
+not rerun on `dd17568`. Passing tests do not constitute an audit or authorize
+mainnet use.
 
 For reproducible commands, external trust assumptions, and the full review
 checklist, see [`contracts/AUDIT_SCOPE.md`](contracts/AUDIT_SCOPE.md). The
