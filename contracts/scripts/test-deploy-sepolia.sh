@@ -351,6 +351,10 @@ run_deploy_case() {
   local output_initial="${TEST_PUBLICATION_OUTPUT_INITIAL:-}"
   local summary_initial="${TEST_PUBLICATION_SUMMARY_INITIAL:-}"
   local keystore_import_status="${TEST_KEYSTORE_IMPORT_STATUS:-0}"
+  local -a deploy_command=("$DEPLOY_SCRIPT")
+  if [[ "${TEST_DEPLOY_TRACE:-0}" == "1" ]]; then
+    deploy_command=(bash -x "$DEPLOY_SCRIPT")
+  fi
   local case_dir="$TEMP_DIR/$name"
   local github_output_path="$case_dir/outputs.txt"
   local github_summary_path="$case_dir/summary.md"
@@ -417,7 +421,7 @@ run_deploy_case() {
     TEST_REAL_MV="$(command -v mv)" \
     TEST_REAL_TIMEOUT="$(command -v timeout)" \
     PATH="$STUB_BIN:$PATH" \
-    "$DEPLOY_SCRIPT" > "$case_dir/stdout.log" 2> "$case_dir/stderr.log"; then
+    "${deploy_command[@]}" > "$case_dir/stdout.log" 2> "$case_dir/stderr.log"; then
     LAST_EXIT_STATUS=0
   else
     LAST_EXIT_STATUS=$?
@@ -1121,6 +1125,22 @@ if [[ -n "$POST_CREATE_RPC_CALLS" ]]; then
 fi
 assert_no_summary "a failed contract creation"
 echo "PASS: failed contract creation reports its status and skips post-deployment RPC checks"
+
+TEST_DEPLOY_TRACE=1 \
+  run_deploy_case traced-failed-create 11155111 "$EXPECTED_SIGNER" 0 \
+    success 0x1 "$EXPECTED_DEPLOYED_BYTECODE" 11155111 "$EXPECTED_DEPLOYED_ADDRESS" \
+    "$SIMULATED_CREATE_FAILURE_STATUS"
+if [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_CREATE_FAILURE_STATUS" ]] ||
+  ! grep -Fq '+ set +x' "$LAST_CASE_DIR/stderr.log" ||
+  ! grep -Fq "Deployment command failed with status $SIMULATED_CREATE_FAILURE_STATUS." "$LAST_CASE_DIR/output.log" ||
+  ! grep -Fq 'simulated forge create failure: [REDACTED]' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: debug tracing exposed the signing key or changed failure reporting" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a traced failed contract creation"
+echo "PASS: debug tracing is disabled before signing material is expanded and failure reporting remains safe"
 
 run_deploy_case missing-deployed-address 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 1 0

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# This script handles signing material; disable inherited tracing before any
+# deployment settings or secrets are expanded into debug output.
+set +x
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
