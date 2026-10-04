@@ -210,14 +210,35 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertNotIn('cron: "17 * * * *"', self.workflow)
         self.assertIn('cron: "0 */6 * * *"', self.workflow)
         self.assertIn("actions: read", watchdog)
+        self.assertIn("concurrency:", watchdog)
+        self.assertIn("group: sepolia-monitor-heartbeat-watchdog", watchdog)
+        self.assertIn("cancel-in-progress: false", watchdog)
+        self.assertIn("actions/artifacts", watchdog)
+        self.assertIn("actions/download-artifact@v4", watchdog)
+        self.assertIn("actions/upload-artifact@v4", watchdog)
+        self.assertIn("retention-days: 90", watchdog)
+        self.assertIn("if: success()", watchdog)
         self.assertIn("event=schedule", watchdog)
         self.assertIn("status=success", watchdog)
         self.assertIn("branch=main", watchdog)
         self.assertIn("per_page=1", watchdog)
         self.assertIn('MAX_AGE_HOURS: "8"', watchdog)
         self.assertIn("workflow_runs[0].updated_at", watchdog)
-        self.assertIn("steps.heartbeat.outputs.missing == 'true'", watchdog)
+        self.assertIn(
+            "HEARTBEAT_MISSING: ${{ steps.heartbeat.outputs.missing }}",
+            watchdog,
+        )
+        self.assertIn("--kind heartbeat", watchdog)
         self.assertIn("--kind missing-heartbeat", watchdog)
+        self.assertIn("--kind heartbeat-recovery", watchdog)
+        self.assertIn(
+            "steps.transition.outputs.heartbeat_alert_due == 'true'",
+            watchdog,
+        )
+        self.assertIn(
+            "steps.transition.outputs.heartbeat_recovered == 'true'",
+            watchdog,
+        )
         self.assertIn("--send", watchdog)
         self.assertIn(
             "/actions/workflows/check-sepolia-liquidity.yml",

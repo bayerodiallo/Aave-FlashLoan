@@ -17,8 +17,10 @@ from urllib.error import HTTPError, URLError
 from team_alert import (
     AlertConfigurationError,
     assess_alert_transition,
+    assess_heartbeat_alert_transition,
     assess_history_freshness,
     build_failure_payload,
+    build_heartbeat_recovery_payload,
     build_missing_heartbeat_payload,
     build_recovery_payload,
     build_stale_payload,
@@ -133,6 +135,28 @@ class TeamAlertPayloadTests(unittest.TestCase):
         )
         self.assertIn(workflow_url, missing_history["text"])
 
+    def test_heartbeat_recovery_payloads_link_to_the_monitor_workflow(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        for provider, message_key in (
+            ("slack", "text"),
+            ("discord", "content"),
+            ("teams", "text"),
+        ):
+            with self.subTest(provider=provider):
+                payload = build_heartbeat_recovery_payload(
+                    provider,
+                    "2026-10-02T00:00:00Z",
+                    workflow_url,
+                )
+                message = payload[message_key]
+                self.assertIn("scheduled monitor heartbeat has recovered", message)
+                self.assertIn("2026-10-02T00:00:00Z", message)
+                self.assertIn(workflow_url, message)
+                self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
     def test_missing_heartbeat_cli_writes_an_actionable_payload(self):
         workflow_url = (
             "https://github.com/example/project/actions/workflows/"
@@ -233,6 +257,45 @@ class TeamAlertPayloadTests(unittest.TestCase):
             self.assertIn(RUN_URL, payload["text"])
             self.assertNotIn(WEBHOOK_URL, payload_json)
             self.assertNotIn(WEBHOOK_URL, result.stdout + result.stderr)
+
+    def test_heartbeat_recovery_cli_writes_an_actionable_payload(self):
+        workflow_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "check-sepolia-liquidity.yml"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "payload.json"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                    "LAST_SUCCESSFUL_RUN_AT": "2026-10-02T00:00:00Z",
+                    "MONITORED_WORKFLOW_URL": workflow_url,
+                }
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "heartbeat-recovery",
+                    "--output",
+                    str(output_path),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_json = output_path.read_text(encoding="utf-8")
+            payload = json.loads(payload_json)
+            self.assertIn("heartbeat has recovered", payload["text"])
+            self.assertIn("2026-10-02T00:00:00Z", payload["text"])
+            self.assertIn(workflow_url, payload["text"])
+            self.assertNotIn(WEBHOOK_URL, payload_json)
 
     def test_recovery_alert_cli_writes_measurement_and_run_link(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -389,6 +452,70 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 {"schema_version": 1, "stale": True},
             )
             self.assertNotIn("webhook", stored_state.lower())
+
+    def test_heartbeat_alerts_only_on_state_transitions_across_cli_runs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "heartbeat-alert-state.json"
+            output_path = Path(temp_dir) / "github-output.txt"
+            command = [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--kind",
+                "heartbeat",
+                "--state",
+                str(state_path),
+                "--github-output",
+                str(output_path),
+            ]
+
+            cases = (
+                ("true", "true", "false", True),
+                ("true", "false", "false", True),
+                ("false", "false", "true", False),
+                ("false", "false", "false", False),
+                ("true", "true", "false", True),
+            )
+            for missing, alert_due, recovered, saved_missing in cases:
+                with self.subTest(missing=missing, alert_due=alert_due):
+                    result = subprocess.run(
+                        [*command, "--missing", missing],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    output = output_path.read_text(encoding="utf-8")
+                    self.assertIn(
+                        f"heartbeat_alert_due={alert_due}\n",
+                        output,
+                    )
+                    self.assertIn(
+                        f"heartbeat_recovered={recovered}\n",
+                        output,
+                    )
+                    self.assertEqual(
+                        json.loads(
+                            state_path.read_text(encoding="utf-8")
+                        ),
+                        {
+                            "schema_version": 1,
+                            "missing_heartbeat": saved_missing,
+                        },
+                    )
+                    output_path.write_text("", encoding="utf-8")
+
+    def test_corrupt_heartbeat_state_fails_instead_of_resetting_the_latch(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "heartbeat-alert-state.json"
+            state_path.write_text(
+                '{"schema_version": 1, "missing_heartbeat": "yes"}\n',
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(
+                ValueError, "saved heartbeat alert state"
+            ):
+                assess_heartbeat_alert_transition(True, state_path)
 
     def test_history_without_a_measurement_does_not_send_a_recovery_notice(self):
         with tempfile.TemporaryDirectory() as temp_dir:

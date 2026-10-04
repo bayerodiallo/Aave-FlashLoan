@@ -8,6 +8,10 @@ permissions:
   actions: read
   contents: read
 
+concurrency:
+  group: sepolia-monitor-heartbeat-watchdog
+  cancel-in-progress: false
+
 jobs:
   watchdog:
     runs-on: ubuntu-latest
@@ -15,6 +19,44 @@ jobs:
     steps:
       - name: Check out the alert payload builder
         uses: actions/checkout@v4
+
+      - name: Find the latest saved heartbeat alert state
+        id: saved_state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api \
+            --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/artifacts" \
+            -f name=sepolia-heartbeat-alert-state \
+            -F per_page=1 \
+            --jq '[.artifacts[] | select(.expired == false)] | first | .workflow_run.id // empty')"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download the latest saved heartbeat alert state
+        if: steps.saved_state.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: sepolia-heartbeat-alert-state
+          path: ${{ runner.temp }}/heartbeat-alert-state
+          run-id: ${{ steps.saved_state.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Prepare heartbeat state
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          SAVED_RUN_ID: ${{ steps.saved_state.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SAVED_RUN_ID" ]; then
+            saved_state="$RUNNER_TEMP/heartbeat-alert-state/sepolia-heartbeat-alert-state.json"
+            if [ ! -f "$saved_state" ]; then
+              echo "The saved heartbeat alert state artifact is missing its state file." >&2
+              exit 1
+            fi
+            cp "$saved_state" "$RUNNER_TEMP/sepolia-heartbeat-alert-state.json"
+          fi
 
       - name: Check the latest successful scheduled monitor run
         id: heartbeat
@@ -65,8 +107,20 @@ jobs:
           )"
           echo "missing=$is_missing" >> "$GITHUB_OUTPUT"
 
+      - name: Assess heartbeat alert transition
+        id: transition
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          HEARTBEAT_MISSING: ${{ steps.heartbeat.outputs.missing }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --kind heartbeat \
+            --missing "$HEARTBEAT_MISSING" \
+            --state "$RUNNER_TEMP/sepolia-heartbeat-alert-state.json" \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Prepare a missing-heartbeat alert
-        if: steps.heartbeat.outputs.missing == 'true'
+        if: steps.transition.outputs.heartbeat_alert_due == 'true'
         env:
           TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
           TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
@@ -81,7 +135,7 @@ jobs:
             --output "$RUNNER_TEMP/sepolia-missing-heartbeat-alert.json"
 
       - name: Send the missing-heartbeat alert
-        if: steps.heartbeat.outputs.missing == 'true'
+        if: steps.transition.outputs.heartbeat_alert_due == 'true'
         env:
           TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
           RUNNER_TEMP: ${{ runner.temp }}
@@ -89,3 +143,35 @@ jobs:
           python3 contracts/scripts/team_alert.py \
             --send \
             --input "$RUNNER_TEMP/sepolia-missing-heartbeat-alert.json"
+
+      - name: Prepare a heartbeat-recovered alert
+        if: steps.transition.outputs.heartbeat_recovered == 'true'
+        env:
+          TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          LAST_SUCCESSFUL_RUN_AT: ${{ steps.heartbeat.outputs.last_successful_run_at }}
+          MONITORED_WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/check-sepolia-liquidity.yml
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --kind heartbeat-recovery \
+            --output "$RUNNER_TEMP/sepolia-heartbeat-recovered-alert.json"
+
+      - name: Send the heartbeat-recovered alert
+        if: steps.transition.outputs.heartbeat_recovered == 'true'
+        env:
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --send \
+            --input "$RUNNER_TEMP/sepolia-heartbeat-recovered-alert.json"
+
+      - name: Save heartbeat alert state for the next check
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sepolia-heartbeat-alert-state
+          path: ${{ runner.temp }}/sepolia-heartbeat-alert-state.json
+          if-no-files-found: error
+          retention-days: 90

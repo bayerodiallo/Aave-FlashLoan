@@ -265,6 +265,68 @@ def write_freshness_outputs(output_path, freshness):
         )
 
 
+def _read_heartbeat_alert_state(state_path):
+    path = Path(state_path)
+    if not path.exists():
+        return False
+
+    try:
+        with path.open(encoding="utf-8") as state_file:
+            state = json.load(state_file)
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("The saved heartbeat alert state is invalid.") from error
+
+    if (
+        not isinstance(state, dict)
+        or set(state) != {"schema_version", "missing_heartbeat"}
+        or type(state["schema_version"]) is not int
+        or state["schema_version"] != 1
+        or type(state["missing_heartbeat"]) is not bool
+    ):
+        raise ValueError("The saved heartbeat alert state is invalid.")
+    return state["missing_heartbeat"]
+
+
+def _write_heartbeat_alert_state(state_path, missing):
+    path = Path(state_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(f".{path.name}.tmp")
+    with temporary_path.open("w", encoding="utf-8") as state_file:
+        json.dump(
+            {"schema_version": 1, "missing_heartbeat": missing},
+            state_file,
+        )
+        state_file.write("\n")
+    temporary_path.replace(path)
+
+
+def assess_heartbeat_alert_transition(missing, state_path):
+    """Persist heartbeat status and report new outage or recovery transitions."""
+    if type(missing) is not bool:
+        raise ValueError("The heartbeat status must be a boolean.")
+    was_missing = _read_heartbeat_alert_state(state_path)
+    transition = {
+        "missing_heartbeat": missing,
+        "heartbeat_alert_due": missing and not was_missing,
+        "heartbeat_recovered": was_missing and not missing,
+    }
+    _write_heartbeat_alert_state(state_path, missing)
+    return transition
+
+
+def write_heartbeat_outputs(output_path, transition):
+    """Write heartbeat transition flags to a GitHub Actions output file."""
+    with open(output_path, "a", encoding="utf-8") as output_file:
+        output_file.write(
+            "heartbeat_alert_due="
+            f"{str(transition['heartbeat_alert_due']).lower()}\n"
+        )
+        output_file.write(
+            "heartbeat_recovered="
+            f"{str(transition['heartbeat_recovered']).lower()}\n"
+        )
+
+
 def build_stale_payload(
     provider, last_measurement_at, age_hours, max_age_hours, run_url
 ):
@@ -339,6 +401,34 @@ def build_missing_heartbeat_payload(
             "Sepolia scheduled monitor heartbeat missing",
             teams_text,
             "EAAA08",
+        )
+    raise AlertConfigurationError(PROVIDER_ERROR)
+
+
+def build_heartbeat_recovery_payload(
+    provider, last_successful_run_at, workflow_url
+):
+    text = (
+        "Sepolia scheduled monitor heartbeat has recovered: the latest "
+        f"successful scheduled run was {last_successful_run_at}. "
+        f"Open the affected workflow: {workflow_url}"
+    )
+    if provider == "slack":
+        return {"text": text}
+    if provider == "discord":
+        return {"content": text}
+    if provider == "teams":
+        teams_text = (
+            "Sepolia scheduled monitor heartbeat has recovered: the latest "
+            f"successful scheduled run was "
+            f"{html.escape(last_successful_run_at)}. "
+            f"[Open the affected workflow]"
+            f"({html.escape(workflow_url, quote=True)})."
+        )
+        return _teams_card(
+            "Sepolia scheduled monitor heartbeat recovered",
+            teams_text,
+            "2E8540",
         )
     raise AlertConfigurationError(PROVIDER_ERROR)
 
@@ -449,6 +539,8 @@ def main():
             "recovery",
             "freshness",
             "missing-heartbeat",
+            "heartbeat-recovery",
+            "heartbeat",
         ),
     )
     mode.add_argument("--send", action="store_true")
@@ -458,7 +550,36 @@ def main():
     parser.add_argument("--state", type=Path)
     parser.add_argument("--max-age-hours", type=float)
     parser.add_argument("--github-output")
+    parser.add_argument("--missing", choices=("true", "false"))
     args = parser.parse_args()
+
+    if args.kind == "heartbeat":
+        if (
+            args.output
+            or args.input
+            or args.csv
+            or args.state is None
+            or args.max_age_hours is not None
+            or not args.github_output
+            or args.missing is None
+        ):
+            parser.error(
+                "--kind heartbeat requires --missing, --state, and "
+                "--github-output"
+            )
+        try:
+            transition = assess_heartbeat_alert_transition(
+                args.missing == "true",
+                args.state,
+            )
+            write_heartbeat_outputs(args.github_output, transition)
+        except (OSError, ValueError) as error:
+            print(
+                f"Could not assess Sepolia heartbeat alert state: {error}",
+                file=sys.stderr,
+            )
+            return 2
+        return 0
 
     if args.kind == "freshness":
         if (
@@ -493,6 +614,7 @@ def main():
             or args.state
             or args.max_age_hours is not None
             or args.github_output
+            or args.missing
         ):
             parser.error("--send requires --input and cannot be combined with --output")
         try:
@@ -516,6 +638,7 @@ def main():
         or args.state
         or args.github_output
         or args.max_age_hours is not None
+        or args.missing
     ):
         parser.error("--kind requires --output and cannot be combined with --input")
 
@@ -542,6 +665,12 @@ def main():
                 provider,
                 os.environ["LAST_MEASUREMENT_AT"],
                 os.environ["WORKFLOW_RUN_URL"],
+            )
+        elif args.kind == "heartbeat-recovery":
+            payload = build_heartbeat_recovery_payload(
+                provider,
+                os.environ["LAST_SUCCESSFUL_RUN_AT"],
+                os.environ["MONITORED_WORKFLOW_URL"],
             )
         elif args.kind == "missing-heartbeat":
             payload = build_missing_heartbeat_payload(
