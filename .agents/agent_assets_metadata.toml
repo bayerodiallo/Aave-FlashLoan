@@ -28,3 +28,17 @@ mtime_ms = 1791074612522
 storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:ef5d9b37-8b77-43ae-ab0a-572eefd3b82d/088ba741-0257-4dfc-8788-72d7dce58a5a/c85bb152-d4cc-41c7-9959-15049ac438c7"
 storage_version_token = "1791146724628127"
 content_type = "application/pdf"
+
+[[outputs]]
+id = "xDLJGT4A99RQ2EFte2ORj"
+uri = "file://contracts/AUDIT_PREPARATION_REPORT_EN.pdf"
+type = "pdf"
+title = "Audit Preparation Report — English version"
+description = "English PDF of the audit-preparation report, covering the 13 passing Foundry tests on dd17568 and retaining historical-check and audit-scope caveats."
+logical_id = "79bec371-aa9a-40d5-a496-dedb30df467e"
+content_hash = "sha256:ad97b802f2a9388bd581494001a2e38579bb37fc558eb264d6a810b9e1622338"
+size = 241293
+mtime_ms = 1791149327397
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:ef5d9b37-8b77-43ae-ab0a-572eefd3b82d/79bec371-aa9a-40d5-a496-dedb30df467e/bd0caedd-6dab-4c0b-9269-58fd2ab2490f"
+storage_version_token = "1791149353734869"
+content_type = "application/pdf"

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Audit Preparation Report — Aave V3 Leverage</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #172b3a;
+        --muted: #536777;
+        --line: #d5e0e7;
+        --paper: #ffffff;
+        --canvas: #f1f6f8;
+        --blue: #165d83;
+        --red-bg: #fff0ec;
+        --red-line: #b84128;
+        --amber-bg: #fff7e5;
+        --amber-line: #b97800;
+        --green-bg: #edf8f0;
+        --green-line: #37804c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--ink);
+        font: 16px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      main {
+        width: min(980px, calc(100% - 32px));
+        margin: 36px auto;
+        padding: clamp(24px, 5vw, 56px);
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        box-shadow: 0 12px 36px #17384a12;
+      }
+      .eyebrow {
+        color: var(--blue);
+        font-size: 0.78rem;
+        font-weight: 750;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+      h1, h2, h3 { line-height: 1.2; }
+      h1 { max-width: 760px; margin: 8px 0 12px; font-size: clamp(2rem, 5vw, 3rem); }
+      h2 { margin: 34px 0 12px; font-size: 1.45rem; }
+      h3 { margin: 0 0 7px; font-size: 1.05rem; }
+      p { margin: 8px 0 14px; }
+      a { color: var(--blue); overflow-wrap: anywhere; }
+      .meta, .muted { color: var(--muted); }
+      .meta { font-size: 0.92rem; }
+      .callout {
+        margin: 22px 0;
+        padding: 16px 18px;
+        border-left: 5px solid var(--red-line);
+        border-radius: 8px;
+        background: var(--red-bg);
+      }
+      .callout p:last-child { margin-bottom: 0; }
+      .finding {
+        margin: 14px 0;
+        padding: 17px 19px;
+        border: 1px solid var(--line);
+        border-left: 5px solid var(--amber-line);
+        border-radius: 9px;
+      }
+      .finding.blocker { border-left-color: var(--red-line); background: #fffaf8; }
+      .finding.resolved { border-left-color: var(--green-line); background: var(--green-bg); }
+      .finding.info { border-left-color: var(--blue); }
+      .finding.ops { border-left-color: var(--amber-line); }
+      .badge {
+        display: inline-block;
+        margin: 0 7px 5px 0;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--amber-bg);
+        color: #704b00;
+        font-size: 0.78rem;
+        font-weight: 750;
+        white-space: nowrap;
+      }
+      .badge.red { background: var(--red-bg); color: #8e2e1e; }
+      .badge.green { background: var(--green-bg); color: #28613a; }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 14px 0 20px;
+        font-size: 0.94rem;
+      }
+      th, td { padding: 11px 12px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+      th { background: #eef4f7; }
+      code {
+        padding: 0.12em 0.35em;
+        border-radius: 4px;
+        background: #eef3f6;
+        font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        overflow-wrap: anywhere;
+      }
+      ul, ol { padding-left: 1.3rem; }
+      li { margin: 6px 0; }
+      footer {
+        margin-top: 36px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+      @media print {
+        @page { size: A4; margin: 14mm; }
+        body { background: #fff; }
+        main { width: 100%; margin: 0; padding: 20px; border: 0; box-shadow: none; }
+        .finding, table, .callout { break-inside: avoid; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">Handoff package for an independent auditor</p>
+        <h1>Audit Preparation Report</h1>
+        <p><strong>Contract:</strong> Aave V3 leveraged-collateral flash-loan prototype</p>
+        <p class="meta">
+          Foundry revision tested:
+          <code>dd17568bdcd1af43d31e4f16f1d96a629354e6cc</code>
+          (detached worktree) · October 4, 2026 · Solidity 0.8.28
+        </p>
+      </header>
+
+      <section class="callout">
+        <h2 style="margin-top:0">This document is not an audit</h2>
+        <p>
+          This is a preparation review and a record of verification checks, not
+          a certification, a guarantee that the code is free of vulnerabilities,
+          or approval to use real funds. An independent audit and remediation of
+          its findings remain mandatory before any mainnet use. The contract
+          remains limited to Sepolia.
+        </p>
+      </section>
+
+      <section>
+        <h2>Summary</h2>
+        <p>
+          Foundry tests were run on the exact revision
+          <code>dd17568bdcd1af43d31e4f16f1d96a629354e6cc</code>:
+          <strong>13 passed, 0 failed out of 13</strong>. All 8 mocked unit
+          tests and all 5 Sepolia integration tests passed, including the two
+          RPC tests that were previously blocked. The
+          <code>SEPOLIA_RPC_URL</code> secret was used without recording its
+          value. No wallet signed or broadcast a transaction; the Aave
+          operation ran only on a local Foundry fork. This is not an independent
+          audit.
+          The operational and scanner results below are historical: they were
+          collected on <code>80e4d7f7ad6dc061a5d35b90d6c2323e7cbab83c</code>,
+          not on <code>dd17568</code>.
+        </p>
+        <p>
+          <span class="badge">Historical measurement — 80e4d7f</span>
+          The previous live Sepolia check completed at block
+          <code>11831231</code>: active liquidity
+          <code>4092621011472362846694</code> and a quote of
+          <code>0.387834796591938661 LINK</code> for 1 DAI, above the
+          <code>0.3 LINK</code> threshold. No transaction was signed or
+          broadcast during those checks.
+        </p>
+      </section>
+
+      <section>
+        <h2>Scope reviewed</h2>
+        <ul>
+          <li><a href="AaveV3LeverageFlashLoan.sol">Solidity contract and interfaces</a></li>
+          <li><a href="test/AaveV3LeverageFlashLoan.t.sol">Mocked unit tests</a></li>
+          <li><a href="integration/AaveV3LeverageFlashLoanSepolia.t.sol">Sepolia integration/fork tests</a></li>
+          <li><a href="scripts/deploy-sepolia.sh">Sepolia deployment script</a></li>
+          <li><a href="scripts/test-deploy-sepolia.sh">Deployment guard tests</a></li>
+          <li><a href="../.github/workflows/deploy-sepolia.yml">GitHub Actions deployment workflow</a></li>
+          <li><a href="../.github/workflows/test-sepolia-deployment-guards.yml">Deployment guard test workflow</a></li>
+          <li><a href="../.github/workflows/check-sepolia-liquidity.yml">Live monitoring workflow</a></li>
+          <li><a href="../scripts/record-sepolia-liquidity.py">Measurement recording and archival</a></li>
+          <li><a href="scripts/team_alert.py">Alert construction and delivery</a></li>
+          <li><a href="scripts/test_record_sepolia_liquidity.py">History and measurement tests</a></li>
+          <li><a href="scripts/test_sepolia_liquidity_workflow.py">Monitoring workflow tests</a></li>
+          <li><a href="scripts/test_team_alert.py">Alert tests</a></li>
+          <li><a href="AUDIT_SCOPE.md">Scope, assumptions, and reproducible commands (French)</a></li>
+        </ul>
+        <p>
+          No third-party auditor received the code or produced a report. No
+          Solidity-specific analyzer, fuzzing campaign, or formal proof was
+          performed. The general scanners below and passing tests do not replace
+          the independent audit required before any real-fund use.
+        </p>
+        <ul>
+          <li><strong>SAST:</strong> 0 findings.</li>
+          <li><strong>HoundDog:</strong> 0 findings.</li>
+          <li>
+            <strong>Dependency audit:</strong> 2 high and 2 moderate alerts in
+            the development dependencies of <code>@workspace/api-spec</code>:
+            <code>brace-expansion@5.0.9</code> and <code>fast-uri@3.1.7</code>.
+            They are not dependencies of the Solidity contract or its bytecode.
+            No upgrade was applied as part of this review.
+          </li>
+          <li>
+            <strong>Actionlint:</strong> not run during the earlier check on
+            <code>80e4d7f</code> because the binary was not installed; the
+            workflow configuration tests passed at that time.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Findings for the auditor</h2>
+
+        <article class="finding resolved">
+          <span class="badge green">PRE-01 · Rechecked on dd17568</span>
+          <h3>The live Sepolia check now completes the quote read</h3>
+          <p>
+            In earlier checks, the confirmed cause was a direct call to a
+            custom console interface after reading pool liquidity. The fix
+            switched to Foundry's <code>log_named_uint</code> events; the test
+            then reached QuoterV2 and checked the threshold.
+          </p>
+          <p>
+            The live quote tests and Aave/SwapRouter02 accounting test now pass
+            on <code>dd17568</code>. The numeric measurement at block
+            <code>11831231</code> remains a historical result from
+            <code>80e4d7f</code>: <code>0.387834796591938661 LINK</code> per DAI
+            against a <code>0.3 LINK</code> threshold. This point-in-time result
+            does not guarantee future liquidity or prices.
+          </p>
+          <p>
+            <strong>Status:</strong> the current Pool and QuoterV2 check passes
+            on <code>dd17568</code> using <code>SEPOLIA_RPC_URL</code>.
+          </p>
+        </article>
+
+        <article class="finding info">
+          <span class="badge">OBS-01 · Trust assumption</span>
+          <h3>The contract does not prove the identity of the Aave and Uniswap contracts</h3>
+          <p>
+            The constructor enforces Sepolia, nonzero addresses, and the
+            presence of bytecode. It does not itself verify that those
+            addresses belong to the official Aave Pool and SwapRouter02.
+            Security therefore depends on the deployment script's addresses
+            and their external verification against official registries.
+          </p>
+          <p>
+            <strong>Confirm during the audit:</strong> identity, network,
+            deployed code, ABI, official registry, and the absence of unexpected
+            changes for each dependency.
+          </p>
+        </article>
+
+        <article class="finding info">
+          <span class="badge">OBS-02 · Design choice</span>
+          <h3>Intermediate Uniswap routes are not allowlisted</h3>
+          <p>
+            The contract validates the path format and its start and end
+            tokens, but lets the caller choose the pools, fee tiers, and
+            intermediate tokens. The minimum output is also supplied by the
+            caller. The safeguard only protects against an output below that
+            minimum; it does not protect against a poorly estimated minimum or
+            an economically unfavorable route.
+          </p>
+          <p>
+            <strong>Decision required:</strong> confirm that this control
+            belongs to the caller, or add route limits if the target interface
+            should not expose this choice.
+          </p>
+        </article>
+
+        <article class="finding info">
+          <span class="badge">OBS-03 · Protection limit</span>
+          <h3>The health-factor threshold is checked only at the end of the transaction</h3>
+          <p>
+            The minimum threshold, which defaults to no less than 1.5, is
+            checked after debt is opened and collateral is added. This check
+            does not guarantee that the health factor will remain above the
+            threshold after changes in prices, oracles, interest rates, or
+            protocol state.
+          </p>
+        </article>
+
+        <article class="finding ops">
+          <span class="badge">OPS-01 · Operational hardening</span>
+          <h3>The test key is passed to tools through their CLI arguments</h3>
+          <p>
+            The script passes the secret value to the
+            <code>cast wallet address --private-key</code> and
+            <code>forge create --private-key</code> commands. It is not written
+            to the repository, and script tests verify that it is not printed
+            in the script's output; however, process arguments may be visible
+            to other processes on the same host.
+          </p>
+          <p>
+            <strong>Review:</strong> confirm the runner isolation model and
+            prefer, if possible, a signing mechanism that does not expose the
+            key in process arguments. The actual secret was not read or
+            included in this report.
+          </p>
+        </article>
+      </section>
+
+      <section>
+        <h2>Verification results</h2>
+        <table>
+          <thead>
+            <tr><th>Check</th><th>Result</th><th>Scope / limitation</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Foundry compilation with solc 0.8.28</td>
+              <td><span class="badge green">Passed · dd17568</span></td>
+              <td>Contracts and local tests compiled with solc 0.8.28.</td>
+            </tr>
+            <tr>
+              <td>Offline mocked Foundry tests</td>
+              <td><span class="badge green">8 passed · dd17568</span></td>
+              <td>Callback, delegation, deadlines, slippage, path, approvals, and health factor.</td>
+            </tr>
+            <tr>
+              <td>Deployment script tests</td>
+              <td><span class="badge">25 passed · historical 80e4d7f</span></td>
+              <td>Network/signer, preflight, Forge details, receipts, status, address, post-deployment RPC, bytecode, and workflow outputs; not rerun on dd17568.</td>
+            </tr>
+            <tr>
+              <td>Bash syntax for deployment scripts</td>
+              <td><span class="badge">Passed · historical 80e4d7f</span></td>
+              <td><code>bash -n</code> on the script and its test; not rerun on dd17568.</td>
+            </tr>
+            <tr>
+              <td>Sepolia integration suite on dd17568</td>
+              <td><span class="badge green">5 passed · 0 failed</span></td>
+              <td>Current quote, Aave Pool, historical fork, and threshold checks; no broadcast.</td>
+            </tr>
+            <tr>
+              <td>Live measurement at block 11831231</td>
+              <td><span class="badge">Historical · 80e4d7f</span></td>
+              <td>Not revalidated on dd17568. Previous measurement: active liquidity 4092621011472362846694; quote 0.387834796591938661 LINK/DAI; threshold 0.3.</td>
+            </tr>
+            <tr>
+              <td>CSV registry and archive tests</td>
+              <td><span class="badge">6 passed · historical 80e4d7f</span></td>
+              <td>Partial measurements, failure results, and archive rotation; not rerun on dd17568.</td>
+            </tr>
+            <tr>
+              <td>Monitoring workflow configuration tests</td>
+              <td><span class="badge">10 passed · historical 80e4d7f</span></td>
+              <td>Events, alerts, concurrency, and archive recovery; not rerun on dd17568.</td>
+            </tr>
+            <tr>
+              <td>Freshness and alert delivery tests</td>
+              <td><span class="badge">17 passed · historical 80e4d7f</span></td>
+              <td>Stale measurements, failures, redirects, network errors, and webhook confidentiality; not rerun on dd17568.</td>
+            </tr>
+            <tr>
+              <td>SAST and HoundDog scans</td>
+              <td><span class="badge">0 findings · historical 80e4d7f</span></td>
+              <td>General repository scans not rerun; they do not replace Solidity-specific analysis.</td>
+            </tr>
+            <tr>
+              <td>Repository dependency audit</td>
+              <td><span class="badge">2 high, 2 moderate · historical 80e4d7f</span></td>
+              <td>Development dependencies under <code>@workspace/api-spec</code>, outside the contract bytecode; audit not rerun here.</td>
+            </tr>
+            <tr>
+              <td>Independent audit by a Solidity specialist</td>
+              <td><span class="badge">Not performed</span></td>
+              <td>No independent report has been issued for dd17568.</td>
+            </tr>
+            <tr>
+              <td>Local workflow validation with Actionlint</td>
+              <td><span class="badge">Not run · historical 80e4d7f</span></td>
+              <td>The binary was unavailable during the earlier check; not verified here.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted">
+          Historical style note: <code>forge fmt --check</code> reported
+          differences on the earlier snapshot. This command was not rerun on
+          <code>dd17568</code>.
+        </p>
+        <h3>Detailed Foundry test results</h3>
+        <p><strong>Mocked unit tests — 8 passed, 0 failed:</strong></p>
+        <ul>
+          <li><code>testAddsCollateralAndLeavesVariableDebt()</code> — gas 250789</li>
+          <li><code>testConstructorRejectsNonSepoliaChain()</code> — gas 41774</li>
+          <li><code>testRejectsPathWithWrongEndpoints()</code> — gas 18871</li>
+          <li><code>testRevertsWhenDeadlineExpiresBeforeFlashLoanCallback()</code> — gas 132431</li>
+          <li><code>testRevertsWhenDeadlineHasPassed()</code> — gas 17434</li>
+          <li><code>testRevertsWhenHealthFactorIsBelowRequestedMinimum()</code> — gas 248230</li>
+          <li><code>testRevertsWhenSwapOutputMissesMinimum()</code> — gas 172608</li>
+          <li><code>testRevertsWithoutCreditDelegation()</code> — gas 278041</li>
+        </ul>
+        <p><strong>Sepolia integration tests — 5 passed, 0 failed:</strong></p>
+        <ul>
+          <li><code>testCurrentSepoliaCheckAcceptsMinimumQuote()</code> — gas 837</li>
+          <li><code>testCurrentSepoliaCheckRejectsMissingLiquidity()</code> — gas 3879</li>
+          <li><code>testCurrentSepoliaCheckRejectsQuoteBelowMinimum()</code> — gas 3857</li>
+          <li><code>testCurrentSepoliaPoolQuoteMeetsMinimum()</code> — gas 123758</li>
+          <li><code>testRealSwapRouter02RouteAndAavePositionAccounting()</code> — gas 2041292</li>
+        </ul>
+        <p>
+          The RPC URL was provided through the workspace secret; its value is
+          neither displayed nor recorded. Test transactions were simulated on a
+          local Foundry fork, without signing or broadcasting to Sepolia.
+        </p>
+      </section>
+
+      <section>
+        <h2>Observed deployment controls</h2>
+        <ul>
+          <li>The workflow is manual, restricted to <code>main</code> and the <code>sepolia</code> environment.</li>
+          <li>The script rejects a chain ID other than 11155111 or a signer other than the designated test wallet.</li>
+          <li>The historical preflight and current check run before broadcast; a failure must stop deployment.</li>
+          <li>After broadcast, the script checks the network, confirmed receipt, receipt status, contract address, and runtime bytecode.</li>
+          <li>The test suite confirms that negative conditions do not invoke <code>forge create</code>.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Recommendations before final handoff</h2>
+        <ol>
+          <li>Have this revision and its assumptions independently reviewed; passing Foundry tests do not constitute an audit.</li>
+          <li>Give the auditor this exact revision, <code>AUDIT_SCOPE.md</code>, this report, and the reproducible test commands.</li>
+          <li>Request explicit review of the Aave callback, variable-rate delegation, health-factor calculation, balance-delta accounting, Uniswap path, and non-standard tokens.</li>
+          <li>Have the dependency addresses, key-management strategy, and intended use of caller-supplied routes confirmed.</li>
+          <li>Keep the live preflight as a blocking check; rerun tests after any change to the contract, workflow, or its controls.</li>
+          <li>After the independent audit, fix its findings and have the changes reviewed again before any mainnet decision.</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>Conclusion</h2>
+        <p>
+          On <code>dd17568</code>, compilation and all 13 Foundry tests pass,
+          including the Sepolia RPC checks and the simulated Aave/SwapRouter02
+          operation on a local fork. The operational checks and scans cited in
+          this report remain historical results from <code>80e4d7f</code>. No
+          independent audit or deployment was performed. The contract remains
+          unaudited, uncertified, and unsuitable for real funds.
+        </p>
+      </section>
+
+      <footer>
+        Report prepared from repository sources and the checks listed above. No
+        secret, private key, or authentication identifier is included.
+      </footer>
+    </main>
+  </body>
+</html>
