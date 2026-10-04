@@ -118,6 +118,20 @@ case "${1-}" in
     printf '{"transactionHash":"%s","status":"%s","contractAddress":"%s"}\n' \
       "$TEST_RECEIPT_TRANSACTION_HASH" "$TEST_RECEIPT_STATUS" "$TEST_RECEIPT_ADDRESS"
     ;;
+  call)
+    case "${3-}" in
+      "aavePool()(address)")
+        printf '%s\n' "$TEST_IMMUTABLE_POOL"
+        ;;
+      "swapRouter()(address)")
+        printf '%s\n' "$TEST_IMMUTABLE_SWAP_ROUTER"
+        ;;
+      *)
+        echo "Unexpected cast call signature: ${3-}" >&2
+        exit 2
+        ;;
+    esac
+    ;;
   code)
     if [[ "$TEST_RUNTIME_CODE_STATUS" -ne 0 ]]; then
       echo "simulated runtime-code RPC failure" >&2
@@ -181,6 +195,9 @@ case "${1-}" in
     if [[ -n "$TEST_EXTRA_TRANSACTION_HASH" ]]; then
       printf 'Transaction hash: %s\n' "$TEST_EXTRA_TRANSACTION_HASH"
     fi
+    ;;
+  inspect)
+    printf '%s\n' "$TEST_EXPECTED_RUNTIME_CODE"
     ;;
   *)
     echo "Unexpected forge command: $*" >&2
@@ -263,6 +280,10 @@ EXPECTED_SEPOLIA_RPC_URL="https://rpc.invalid"
 TEST_PRIVATE_KEY="test-only-placeholder-private-key"
 EXPECTED_POOL="0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951"
 EXPECTED_SWAP_ROUTER_02="0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
+EXPECTED_DEPLOYED_BYTECODE="$(
+  jq -er '.deployedBytecode.object' \
+    "$SCRIPT_DIR/../out/AaveV3LeverageFlashLoan.sol/AaveV3LeverageFlashLoan.json"
+)"
 LAST_CASE_DIR=""
 LAST_EXIT_STATUS=0
 
@@ -301,7 +322,7 @@ run_deploy_case() {
   local forge_test_status="$4"
   local receipt_result="${5:-success}"
   local receipt_status="${6:-0x1}"
-  local runtime_code="${7:-0x6000}"
+  local runtime_code="${7:-$EXPECTED_DEPLOYED_BYTECODE}"
   local post_deploy_chain_id="${8:-$chain_id}"
   local receipt_address="${9-$EXPECTED_DEPLOYED_ADDRESS}"
   local forge_create_status="${10:-0}"
@@ -317,6 +338,8 @@ run_deploy_case() {
   local receipt_transaction_hash="${20:-$EXPECTED_TRANSACTION_HASH}"
   local extra_deployed_address="${21:-}"
   local extra_transaction_hash="${22:-}"
+  local immutable_pool="${23:-$EXPECTED_POOL}"
+  local immutable_swap_router="${24:-$EXPECTED_SWAP_ROUTER_02}"
   local output_mode="${TEST_PUBLICATION_OUTPUT_MODE:-file}"
   local summary_mode="${TEST_PUBLICATION_SUMMARY_MODE:-file}"
   local output_initial="${TEST_PUBLICATION_OUTPUT_INITIAL:-}"
@@ -372,6 +395,9 @@ run_deploy_case() {
     TEST_EXTRA_DEPLOYED_ADDRESS="$extra_deployed_address" \
     TEST_EXTRA_TRANSACTION_HASH="$extra_transaction_hash" \
     TEST_RUNTIME_CODE="$runtime_code" \
+    TEST_EXPECTED_RUNTIME_CODE="$EXPECTED_DEPLOYED_BYTECODE" \
+    TEST_IMMUTABLE_POOL="$immutable_pool" \
+    TEST_IMMUTABLE_SWAP_ROUTER="$immutable_swap_router" \
     TEST_FORGE_CREATE_STATUS="$forge_create_status" \
     TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
     TEST_OMIT_DEPLOYED_ADDRESS="$omit_deployed_address" \
@@ -833,7 +859,10 @@ assert_ordered_calls \
   'forge create' \
   'cast chain-id' \
   'cast receipt' \
-  'cast code'
+  'cast code' \
+  'forge inspect' \
+  'cast call' \
+  'cast call'
 assert_forge_create_args
 assert_verified_summary
 assert_verified_outputs
@@ -847,7 +876,7 @@ if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: the signing key was printed in deployment output" >&2
   exit 1
 fi
-echo "PASS: successful deployment requires a confirmed receipt and runtime code"
+echo "PASS: successful deployment requires the expected runtime code and constructor immutables"
 echo "PASS: verified deployment metadata is recorded without signing keys"
 
 run_deploy_case successful-numeric-receipt-status 11155111 "$EXPECTED_SIGNER" 0 \
@@ -865,7 +894,10 @@ assert_ordered_calls \
   'forge create' \
   'cast chain-id' \
   'cast receipt' \
-  'cast code'
+  'cast code' \
+  'forge inspect' \
+  'cast call' \
+  'cast call'
 assert_verified_summary
 if ! grep -Fq "Deployment confirmed on Sepolia: $EXPECTED_DEPLOYED_ADDRESS" "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: numeric receipt status 1 did not produce a verified deployment" >&2
@@ -1110,8 +1142,7 @@ fi
 assert_no_summary "missing runtime code"
 echo "PASS: missing runtime code fails verification"
 
-run_deploy_case valid-even-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
-  success 0x1 0x6000
+run_deploy_case valid-even-runtime-code 11155111 "$EXPECTED_SIGNER" 0
 if [[ "$LAST_EXIT_STATUS" -ne 0 ]] ||
   ! grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
   echo "FAIL: valid even-length runtime code was rejected" >&2
@@ -1122,6 +1153,48 @@ assert_verified_outputs
 assert_verified_summary
 assert_verified_record
 echo "PASS: valid even-length runtime code confirms the deployment"
+
+MISMATCHED_RUNTIME_CODE="$(
+  python3 - "$EXPECTED_DEPLOYED_BYTECODE" <<'PY'
+import sys
+
+code = bytearray.fromhex(sys.argv[1][2:])
+code[0] ^= 1
+print("0x" + code.hex())
+PY
+)"
+run_deploy_case mismatched-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 "$MISMATCHED_RUNTIME_CODE"
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'runtime code did not match the expected Foundry build' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a different runtime bytecode was not rejected" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq 'cast call ' "$LAST_CASE_DIR/calls.log"; then
+  echo "FAIL: constructor immutables were queried after runtime bytecode failed verification" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  exit 1
+fi
+assert_no_summary "runtime bytecode mismatch"
+echo "PASS: runtime bytecode that differs from the Foundry build publishes no deployment results"
+
+MISMATCHED_IMMUTABLE_POOL="0x1111111111111111111111111111111111111111"
+run_deploy_case mismatched-immutable-pool 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 "$EXPECTED_DEPLOYED_BYTECODE" 11155111 \
+  "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 valid 0 \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" 0 \
+  "$EXPECTED_TRANSACTION_HASH" "" "" "$MISMATCHED_IMMUTABLE_POOL"
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'Aave pool constructor value did not match' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a runtime with the wrong constructor immutable value was accepted" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "constructor immutable mismatch"
+echo "PASS: constructor-specific immutable values are checked against deployment arguments"
 
 run_deploy_case malformed-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0xnot-hex

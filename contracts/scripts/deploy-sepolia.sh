@@ -255,6 +255,137 @@ if [[ ! "$RUNTIME_CODE" =~ ^0x([[:xdigit:]]{2})+$ ]]; then
   exit 1
 fi
 
+CONTRACT_ARTIFACT="out/AaveV3LeverageFlashLoan.sol/AaveV3LeverageFlashLoan.json"
+if [[ ! -f "$CONTRACT_ARTIFACT" ]]; then
+  echo "Deployment failed verification: the Foundry contract artifact is missing." >&2
+  exit 1
+fi
+if ! IMMUTABLE_REFERENCE_COUNT="$(
+  jq -er '.deployedBytecode.immutableReferences | length' "$CONTRACT_ARTIFACT"
+)"; then
+  echo "Deployment failed verification: immutable references could not be read from the Foundry artifact." >&2
+  exit 1
+fi
+if [[ "$IMMUTABLE_REFERENCE_COUNT" != "2" ]] ||
+  ! jq -e '
+    [.abi[] | select(.type == "function") | .name] as $functions |
+    ($functions | index("aavePool")) != null and
+    ($functions | index("swapRouter")) != null
+  ' "$CONTRACT_ARTIFACT" > /dev/null; then
+  echo "Deployment failed verification: the Foundry artifact has an unsupported immutable layout." >&2
+  exit 1
+fi
+
+if EXPECTED_RUNTIME_CODE="$(
+  forge inspect \
+    --color never \
+    AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan \
+    deployedBytecode 2>&1
+)"; then
+  :
+else
+  printf '%s\n' "$EXPECTED_RUNTIME_CODE" >&2
+  echo "Deployment failed verification: the expected runtime code could not be read from Foundry." >&2
+  exit 1
+fi
+
+if ! python3 - "$EXPECTED_RUNTIME_CODE" "$RUNTIME_CODE" "$CONTRACT_ARTIFACT" <<'PY'
+import json
+import re
+import sys
+
+expected_hex, actual_hex, artifact_path = sys.argv[1:]
+bytecode_pattern = re.compile(r"0x(?:[0-9a-fA-F]{2})+\Z")
+if not bytecode_pattern.fullmatch(expected_hex) or not bytecode_pattern.fullmatch(actual_hex):
+    print("Deployment failed verification: expected or on-chain runtime code was malformed.", file=sys.stderr)
+    sys.exit(1)
+
+expected = bytearray.fromhex(expected_hex[2:])
+actual = bytearray.fromhex(actual_hex[2:])
+if len(expected) != len(actual):
+    print("Deployment failed verification: runtime code did not match the expected Foundry build.", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    with open(artifact_path, encoding="utf-8") as artifact_file:
+        artifact = json.load(artifact_file)
+    immutable_references = artifact["deployedBytecode"]["immutableReferences"]
+    link_references = artifact["deployedBytecode"].get("linkReferences", {})
+except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+    print(f"Deployment failed verification: bytecode reference metadata was invalid: {error}.", file=sys.stderr)
+    sys.exit(1)
+
+def validate_reference_groups(reference_groups, label):
+    if not isinstance(reference_groups, dict):
+        raise ValueError(f"{label} must be an object")
+    for library_or_immutable, references in reference_groups.items():
+        if not isinstance(references, list):
+            raise ValueError(f"{label} references for {library_or_immutable} must be an array")
+        for reference in references:
+            start = reference.get("start") if isinstance(reference, dict) else None
+            length = reference.get("length") if isinstance(reference, dict) else None
+            if (
+                not isinstance(start, int)
+                or isinstance(start, bool)
+                or not isinstance(length, int)
+                or isinstance(length, bool)
+                or start < 0
+                or length < 1
+                or start + length > len(expected)
+            ):
+                raise ValueError(f"{label} contains an out-of-range bytecode reference")
+
+try:
+    validate_reference_groups(immutable_references, "immutable")
+    validate_reference_groups(link_references, "library")
+except ValueError as error:
+    print(f"Deployment failed verification: {error}.", file=sys.stderr)
+    sys.exit(1)
+
+# Immutable values are inserted by the constructor. Ignore only those slots in
+# the byte-for-byte comparison; the public getters are checked against the
+# constructor arguments below. Linked library addresses remain part of the
+# exact comparison because Forge resolves them when producing expected_hex.
+for references in immutable_references.values():
+    for reference in references:
+        start = reference["start"]
+        end = start + reference["length"]
+        expected[start:end] = b"\0" * reference["length"]
+        actual[start:end] = b"\0" * reference["length"]
+
+if expected != actual:
+    print("Deployment failed verification: runtime code did not match the expected Foundry build.", file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  exit 1
+fi
+
+verify_immutable_address() {
+  local getter="$1"
+  local expected_address="${2,,}"
+  local immutable_name="$3"
+  local actual_address
+
+  if actual_address="$(
+    cast call "$RECEIPT_ADDRESS" "$getter()(address)" \
+      --rpc-url "$SEPOLIA_RPC_URL" 2>&1
+  )"; then
+    :
+  else
+    printf '%s\n' "$actual_address" >&2
+    echo "Deployment failed verification: could not read the $immutable_name constructor value at $RECEIPT_ADDRESS." >&2
+    exit 1
+  fi
+  if [[ "${actual_address,,}" != "$expected_address" ]]; then
+    echo "Deployment failed verification: the $immutable_name constructor value did not match the expected deployment argument." >&2
+    exit 1
+  fi
+}
+
+verify_immutable_address aavePool "$POOL" "Aave pool"
+verify_immutable_address swapRouter "$SWAP_ROUTER_02" "swap router"
+
 if ! PUBLICATION_TMP_DIR="$(mktemp -d)"; then
   echo "Deployment results were not published: temporary files could not be created." >&2
   exit 1
