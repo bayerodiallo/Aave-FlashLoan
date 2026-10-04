@@ -735,6 +735,32 @@ assert_verified_record() {
   fi
 }
 
+assert_repeated_forge_metadata_verified() {
+  local description="$1"
+
+  if [[ "$LAST_EXIT_STATUS" -ne 0 ]] ||
+    ! grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: repeated equivalent Forge $description were not verified" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if [[ "$(grep -c '^cast receipt ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    [[ "$(grep -c '^cast code ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+    ! grep -Fqx "cast receipt $EXPECTED_TRANSACTION_HASH --rpc-url $EXPECTED_SEPOLIA_RPC_URL --confirmations 1 --json" \
+      "$LAST_CASE_DIR/calls.log" ||
+    ! grep -Fqx "cast code $EXPECTED_DEPLOYED_ADDRESS --rpc-url $EXPECTED_SEPOLIA_RPC_URL" \
+      "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: receipt and runtime-code verification did not run for repeated equivalent Forge $description" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+
+  assert_verified_outputs
+  assert_verified_summary
+  assert_verified_record
+}
+
 assert_ordered_calls() {
   local previous_line=0
   local needle
@@ -1100,6 +1126,22 @@ run_deploy_case conflicting-forge-transaction-hash 11155111 "$EXPECTED_SIGNER" 0
 assert_invalid_forge_metadata_rejected "conflicting transaction hashes" \
   'Deployment failed verification: forge create reported conflicting transaction hashes.'
 echo "PASS: conflicting Forge transaction hashes fail before post-deployment RPC checks"
+
+CASE_VARIANT_DEPLOYED_ADDRESS="0x$(tr '[:lower:]' '[:upper:]' <<< "${EXPECTED_DEPLOYED_ADDRESS:2}")"
+run_deploy_case repeated-forge-address-case-variant 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 "$EXPECTED_DEPLOYED_BYTECODE" 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 \
+  0 0 0 0 valid 0 "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" 0 \
+  "$EXPECTED_TRANSACTION_HASH" "$CASE_VARIANT_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH"
+assert_repeated_forge_metadata_verified "contract addresses with different hex letter case"
+echo "PASS: a repeated case-insensitive Forge contract address reaches receipt and runtime-code verification"
+
+CASE_VARIANT_TRANSACTION_HASH="0x$(tr '[:lower:]' '[:upper:]' <<< "${EXPECTED_TRANSACTION_HASH:2}")"
+run_deploy_case repeated-forge-transaction-hash-case-variant 11155111 "$EXPECTED_SIGNER" 0 \
+  success 0x1 "$EXPECTED_DEPLOYED_BYTECODE" 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 \
+  0 0 0 0 valid 0 "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" 0 \
+  "$EXPECTED_TRANSACTION_HASH" "$EXPECTED_DEPLOYED_ADDRESS" "$CASE_VARIANT_TRANSACTION_HASH"
+assert_repeated_forge_metadata_verified "transaction hashes with different hex letter case"
+echo "PASS: a repeated case-insensitive Forge transaction hash reaches receipt and runtime-code verification"
 
 run_deploy_case missing-receipt 11155111 "$EXPECTED_SIGNER" 0 missing
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
