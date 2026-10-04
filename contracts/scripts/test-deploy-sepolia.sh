@@ -80,8 +80,13 @@ case "${1-}" in
       exit 2
     fi
     if [[ "$TEST_WALLET_ADDRESS_STATUS" -ne 0 ]]; then
-      echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY"
-      echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY" >&2
+      if [[ "$TEST_WALLET_ADDRESS_STDOUT_ERROR_MODE" == "stdout-only" ]]; then
+        echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY"
+        : > "$TEST_WALLET_ADDRESS_STDOUT_ERROR_MARKER"
+      else
+        echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY"
+        echo "simulated wallet-address lookup failure: $TEST_PRIVATE_KEY" >&2
+      fi
       exit "$TEST_WALLET_ADDRESS_STATUS"
     fi
     printf '%s\n' "$TEST_SIGNER"
@@ -340,6 +345,7 @@ run_deploy_case() {
   local extra_transaction_hash="${22:-}"
   local immutable_pool="${23:-$EXPECTED_POOL}"
   local immutable_swap_router="${24:-$EXPECTED_SWAP_ROUTER_02}"
+  local wallet_address_stdout_error_mode="${TEST_WALLET_ADDRESS_STDOUT_ERROR_MODE:-both}"
   local output_mode="${TEST_PUBLICATION_OUTPUT_MODE:-file}"
   local summary_mode="${TEST_PUBLICATION_SUMMARY_MODE:-file}"
   local output_initial="${TEST_PUBLICATION_OUTPUT_INITIAL:-}"
@@ -403,6 +409,8 @@ run_deploy_case() {
     TEST_OMIT_DEPLOYED_ADDRESS="$omit_deployed_address" \
     TEST_OMIT_TRANSACTION_HASH="$omit_transaction_hash" \
     TEST_WALLET_ADDRESS_STATUS="$wallet_address_status" \
+    TEST_WALLET_ADDRESS_STDOUT_ERROR_MODE="$wallet_address_stdout_error_mode" \
+    TEST_WALLET_ADDRESS_STDOUT_ERROR_MARKER="$case_dir/wallet-address-stdout-error-emitted" \
     TEST_FAIL_GITHUB_WRITE_STAGE="${TEST_PUBLICATION_FAIL_WRITE_STAGE:-}" \
     TEST_REAL_CAT="$(command -v cat)" \
     TEST_FAIL_RECORD_SAVE="${TEST_PUBLICATION_FAIL_RECORD_SAVE:-}" \
@@ -954,6 +962,37 @@ if grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
 fi
 assert_no_summary "a failed wallet-address lookup"
 echo "PASS: a failed wallet-address lookup stops before preflight and forge create"
+
+SIMULATED_WALLET_STDOUT_LOOKUP_FAILURE_STATUS=47
+TEST_WALLET_ADDRESS_STDOUT_ERROR_MODE=stdout-only \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior workflow summary\n' \
+  run_deploy_case failed-wallet-lookup-stdout-error 11155111 "$EXPECTED_SIGNER" 0 \
+    success 0x1 0x6000 11155111 "$EXPECTED_DEPLOYED_ADDRESS" 0 0 0 0 0 valid \
+    "$SIMULATED_WALLET_STDOUT_LOOKUP_FAILURE_STATUS"
+if [[ ! -f "$LAST_CASE_DIR/wallet-address-stdout-error-emitted" ]] ||
+  [[ "$LAST_EXIT_STATUS" -ne "$SIMULATED_WALLET_STDOUT_LOOKUP_FAILURE_STATUS" ]] ||
+  ! grep -Fq "Refusing deployment: could not check the designated Sepolia test wallet (lookup exited with status $SIMULATED_WALLET_STDOUT_LOOKUP_FAILURE_STATUS)." "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a stdout-only wallet lookup error did not stay captured while preserving its failure status" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+if grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/stdout.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/stderr.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/output.log" ||
+  grep -Fq "$TEST_PRIVATE_KEY" "$LAST_CASE_DIR/summary.md"; then
+  echo "FAIL: a stdout-only wallet lookup error exposed the signing key in workflow output or summary" >&2
+  exit 1
+fi
+if ! cmp -s "$LAST_CASE_DIR/expected-existing-summary.md" "$LAST_CASE_DIR/summary.md" ||
+  grep -Fq 'forge test' "$LAST_CASE_DIR/calls.log" ||
+  grep -Fq 'Preflight passed.' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: the stdout-only wallet lookup failure changed the summary or continued into preflight" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_create "stdout-only failed wallet-address lookup"
+echo "PASS: a stdout-only wallet lookup error stays out of workflow logs and summary and stops before preflight and forge create"
 
 run_deploy_case empty-wallet-address 11155111 "" 0
 assert_invalid_wallet_address_rejected "empty"
