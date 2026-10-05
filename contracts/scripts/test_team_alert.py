@@ -20,6 +20,7 @@ from team_alert import (
     assess_heartbeat_alert_transition,
     assess_history_freshness,
     build_failure_payload,
+    build_github_api_recovery_payload,
     build_heartbeat_recovery_payload,
     build_heartbeat_verification_failure_payload,
     build_missing_heartbeat_payload,
@@ -156,6 +157,28 @@ class TeamAlertPayloadTests(unittest.TestCase):
                 self.assertIn("scheduled monitor heartbeat has recovered", message)
                 self.assertIn("2026-10-02T00:00:00Z", message)
                 self.assertIn(workflow_url, message)
+                self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
+
+    def test_github_api_recovery_payloads_are_distinct_from_heartbeat_recovery(self):
+        watchdog_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "watch-sepolia-monitor.yml"
+        )
+        for provider, message_key in (
+            ("slack", "text"),
+            ("discord", "content"),
+            ("teams", "text"),
+        ):
+            with self.subTest(provider=provider):
+                payload = build_github_api_recovery_payload(
+                    provider,
+                    watchdog_url,
+                )
+                message = payload[message_key]
+                self.assertIn("GitHub API access has recovered", message)
+                self.assertIn("separate from the monitor heartbeat status", message)
+                self.assertIn(watchdog_url, message)
+                self.assertNotIn("heartbeat has recovered", message)
                 self.assertNotIn(WEBHOOK_URL, json.dumps(payload))
 
     def test_heartbeat_verification_failure_payloads_are_distinct_and_actionable(self):
@@ -364,6 +387,44 @@ class TeamAlertPayloadTests(unittest.TestCase):
             self.assertIn(workflow_url, payload["text"])
             self.assertNotIn(WEBHOOK_URL, payload_json)
 
+    def test_github_api_recovery_cli_writes_a_separate_actionable_payload(self):
+        watchdog_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "watch-sepolia-monitor.yml"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "payload.json"
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "TEAM_ALERT_PROVIDER": "slack",
+                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                    "WATCHDOG_WORKFLOW_URL": watchdog_url,
+                }
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--kind",
+                    "github-api-recovery",
+                    "--output",
+                    str(output_path),
+                ],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_json = output_path.read_text(encoding="utf-8")
+            payload = json.loads(payload_json)
+            self.assertIn("GitHub API access has recovered", payload["text"])
+            self.assertIn("separate from the monitor heartbeat status", payload["text"])
+            self.assertIn(watchdog_url, payload["text"])
+            self.assertNotIn(WEBHOOK_URL, payload_json)
+
     def test_recovery_alert_cli_writes_measurement_and_run_link(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = Path(temp_dir) / "payload.json"
@@ -567,7 +628,64 @@ class TeamAlertPayloadTests(unittest.TestCase):
                         {
                             "schema_version": 1,
                             "missing_heartbeat": saved_missing,
+                            "github_api_verification_failed": False,
                         },
+                    )
+                    output_path.write_text("", encoding="utf-8")
+
+    def test_github_api_recovery_is_emitted_once_per_failure_to_success_transition(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "watchdog-state.json"
+            output_path = Path(temp_dir) / "github-output.txt"
+            state_path.write_text(
+                '{"schema_version": 1, "missing_heartbeat": true}\n',
+                encoding="utf-8",
+            )
+            command = [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--kind",
+                "github-api-verification",
+                "--state",
+                str(state_path),
+                "--github-output",
+                str(output_path),
+            ]
+
+            for verification_failed, recovered in (
+                ("true", "false"),
+                ("true", "false"),
+                ("false", "true"),
+                ("false", "false"),
+            ):
+                with self.subTest(
+                    verification_failed=verification_failed,
+                    recovered=recovered,
+                ):
+                    result = subprocess.run(
+                        [
+                            *command,
+                            "--verification-failed",
+                            verification_failed,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        output_path.read_text(encoding="utf-8"),
+                        f"github_api_recovered={recovered}\n",
+                    )
+                    saved_state = json.loads(
+                        state_path.read_text(encoding="utf-8")
+                    )
+                    self.assertTrue(saved_state["missing_heartbeat"])
+                    self.assertEqual(
+                        saved_state["github_api_verification_failed"],
+                        verification_failed == "true",
                     )
                     output_path.write_text("", encoding="utf-8")
 
@@ -1410,6 +1528,38 @@ class TeamAlertDeliveryTests(unittest.TestCase):
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.data, json.dumps(payload).encode("utf-8"))
         self.assertIn(workflow_url, request.data.decode("utf-8"))
+
+    def test_github_api_recovery_alert_is_sent(self):
+        watchdog_url = (
+            "https://github.com/example/project/actions/workflows/"
+            "watch-sepolia-monitor.yml"
+        )
+        payload = build_github_api_recovery_payload(
+            "slack",
+            watchdog_url,
+        )
+        self.payload_path.write_text(json.dumps(payload), encoding="utf-8")
+        response = Mock()
+        response.getcode.return_value = 200
+        response.read.return_value = b"ok"
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        opener = Mock()
+        opener.open.return_value = response
+        stdout = StringIO()
+        stderr = StringIO()
+
+        with patch("team_alert.build_opener", return_value=opener):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                result = self.run_send()
+
+        self.assertEqual(result, 0)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.data, json.dumps(payload).encode("utf-8"))
+        self.assertIn(watchdog_url, request.data.decode("utf-8"))
 
 
 if __name__ == "__main__":

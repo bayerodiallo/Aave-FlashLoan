@@ -100,6 +100,19 @@ jobs:
           )"
           echo "missing=$is_missing" >> "$GITHUB_OUTPUT"
 
+      - name: Assess GitHub API verification transition
+        id: api_transition
+        if: success()
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          GITHUB_API_VERIFICATION_FAILED: ${{ steps.heartbeat.outputs.verification_failed }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --kind github-api-verification \
+            --verification-failed "$GITHUB_API_VERIFICATION_FAILED" \
+            --state "$RUNNER_TEMP/sepolia-heartbeat-alert-state.json" \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Assess heartbeat alert transition
         id: transition
         if: steps.heartbeat.outputs.verification_failed != 'true'
@@ -134,6 +147,29 @@ jobs:
           python3 contracts/scripts/team_alert.py \
             --send \
             --input "$RUNNER_TEMP/sepolia-heartbeat-verification-failure-alert.json"
+
+      - name: Prepare a GitHub API recovery alert
+        if: steps.api_transition.outputs.github_api_recovered == 'true'
+        env:
+          TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          WATCHDOG_WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/watch-sepolia-monitor.yml
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --kind github-api-recovery \
+            --output "$RUNNER_TEMP/sepolia-github-api-recovered-alert.json"
+
+      - name: Send the GitHub API recovery alert
+        if: steps.api_transition.outputs.github_api_recovered == 'true'
+        env:
+          TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}
+          TEAM_ALERT_WEBHOOK_URL: ${{ secrets.TEAM_ALERT_WEBHOOK_URL }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python3 contracts/scripts/team_alert.py \
+            --send \
+            --input "$RUNNER_TEMP/sepolia-github-api-recovered-alert.json"
 
       - name: Prepare a missing-heartbeat alert
         if: steps.transition.outputs.heartbeat_alert_due == 'true'
@@ -184,7 +220,7 @@ jobs:
             --input "$RUNNER_TEMP/sepolia-heartbeat-recovered-alert.json"
 
       - name: Save heartbeat alert state for the next check
-        if: success() && steps.heartbeat.outputs.verification_failed != 'true'
+        if: success()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
           STATE_BRANCH: sepolia-heartbeat-state

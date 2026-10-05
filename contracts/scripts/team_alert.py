@@ -290,7 +290,10 @@ def write_freshness_outputs(output_path, freshness):
 def _read_heartbeat_alert_state(state_path):
     path = Path(state_path)
     if not path.exists():
-        return False
+        return {
+            "missing_heartbeat": False,
+            "github_api_verification_failed": False,
+        }
 
     try:
         with path.open(encoding="utf-8") as state_file:
@@ -298,24 +301,44 @@ def _read_heartbeat_alert_state(state_path):
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError("The saved heartbeat alert state is invalid.") from error
 
+    if not isinstance(state, dict):
+        raise ValueError("The saved heartbeat alert state is invalid.")
+    legacy_keys = {"schema_version", "missing_heartbeat"}
+    current_keys = legacy_keys | {"github_api_verification_failed"}
     if (
-        not isinstance(state, dict)
-        or set(state) != {"schema_version", "missing_heartbeat"}
+        set(state) not in (legacy_keys, current_keys)
         or type(state["schema_version"]) is not int
         or state["schema_version"] != 1
         or type(state["missing_heartbeat"]) is not bool
+        or (
+            "github_api_verification_failed" in state
+            and type(state["github_api_verification_failed"]) is not bool
+        )
     ):
         raise ValueError("The saved heartbeat alert state is invalid.")
-    return state["missing_heartbeat"]
+    return {
+        "missing_heartbeat": state["missing_heartbeat"],
+        "github_api_verification_failed": state.get(
+            "github_api_verification_failed", False
+        ),
+    }
 
 
-def _write_heartbeat_alert_state(state_path, missing):
+def _write_heartbeat_alert_state(
+    state_path, missing, github_api_verification_failed
+):
     path = Path(state_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = path.with_name(f".{path.name}.tmp")
     with temporary_path.open("w", encoding="utf-8") as state_file:
         json.dump(
-            {"schema_version": 1, "missing_heartbeat": missing},
+            {
+                "schema_version": 1,
+                "missing_heartbeat": missing,
+                "github_api_verification_failed": (
+                    github_api_verification_failed
+                ),
+            },
             state_file,
         )
         state_file.write("\n")
@@ -326,13 +349,40 @@ def assess_heartbeat_alert_transition(missing, state_path):
     """Persist heartbeat status and report new outage or recovery transitions."""
     if type(missing) is not bool:
         raise ValueError("The heartbeat status must be a boolean.")
-    was_missing = _read_heartbeat_alert_state(state_path)
+    saved_state = _read_heartbeat_alert_state(state_path)
+    was_missing = saved_state["missing_heartbeat"]
     transition = {
         "missing_heartbeat": missing,
         "heartbeat_alert_due": missing and not was_missing,
         "heartbeat_recovered": was_missing and not missing,
     }
-    _write_heartbeat_alert_state(state_path, missing)
+    _write_heartbeat_alert_state(
+        state_path,
+        missing,
+        saved_state["github_api_verification_failed"],
+    )
+    return transition
+
+
+def assess_github_api_verification_transition(
+    verification_failed, state_path
+):
+    """Persist GitHub API status and report an outage-to-recovery transition."""
+    if type(verification_failed) is not bool:
+        raise ValueError("The GitHub API verification status must be a boolean.")
+    saved_state = _read_heartbeat_alert_state(state_path)
+    transition = {
+        "github_api_verification_failed": verification_failed,
+        "github_api_recovered": (
+            saved_state["github_api_verification_failed"]
+            and not verification_failed
+        ),
+    }
+    _write_heartbeat_alert_state(
+        state_path,
+        saved_state["missing_heartbeat"],
+        verification_failed,
+    )
     return transition
 
 
@@ -346,6 +396,15 @@ def write_heartbeat_outputs(output_path, transition):
         output_file.write(
             "heartbeat_recovered="
             f"{str(transition['heartbeat_recovered']).lower()}\n"
+        )
+
+
+def write_github_api_outputs(output_path, transition):
+    """Write GitHub API verification transition flags to Actions outputs."""
+    with open(output_path, "a", encoding="utf-8") as output_file:
+        output_file.write(
+            "github_api_recovered="
+            f"{str(transition['github_api_recovered']).lower()}\n"
         )
 
 
@@ -484,6 +543,32 @@ def build_heartbeat_recovery_payload(
     raise AlertConfigurationError(PROVIDER_ERROR)
 
 
+def build_github_api_recovery_payload(provider, workflow_url):
+    text = (
+        "GitHub API access has recovered: the Sepolia watchdog can now query "
+        "GitHub Actions again. This is separate from the monitor heartbeat "
+        f"status. Open the watchdog workflow: {workflow_url}"
+    )
+    if provider == "slack":
+        return {"text": text}
+    if provider == "discord":
+        return {"content": text}
+    if provider == "teams":
+        teams_text = (
+            "GitHub API access has recovered: the Sepolia watchdog can now "
+            "query GitHub Actions again. This is separate from the monitor "
+            "heartbeat status. "
+            f"[Open the watchdog workflow]"
+            f"({html.escape(workflow_url, quote=True)})."
+        )
+        return _teams_card(
+            "GitHub API access recovered",
+            teams_text,
+            "2E8540",
+        )
+    raise AlertConfigurationError(PROVIDER_ERROR)
+
+
 def build_recovery_payload(provider, measurement_at, run_url):
     text = (
         "Sepolia liquidity monitoring has recovered: a fresh measurement was "
@@ -613,6 +698,8 @@ def main():
             "missing-heartbeat",
             "heartbeat-recovery",
             "heartbeat-verification-failure",
+            "github-api-recovery",
+            "github-api-verification",
             "heartbeat",
         ),
     )
@@ -624,7 +711,37 @@ def main():
     parser.add_argument("--max-age-hours", type=float)
     parser.add_argument("--github-output")
     parser.add_argument("--missing", choices=("true", "false"))
+    parser.add_argument("--verification-failed", choices=("true", "false"))
     args = parser.parse_args()
+
+    if args.kind == "github-api-verification":
+        if (
+            args.output
+            or args.input
+            or args.csv
+            or args.state is None
+            or args.max_age_hours is not None
+            or not args.github_output
+            or args.missing is not None
+            or args.verification_failed is None
+        ):
+            parser.error(
+                "--kind github-api-verification requires "
+                "--verification-failed, --state, and --github-output"
+            )
+        try:
+            transition = assess_github_api_verification_transition(
+                args.verification_failed == "true",
+                args.state,
+            )
+            write_github_api_outputs(args.github_output, transition)
+        except (OSError, ValueError) as error:
+            print(
+                f"Could not assess GitHub API verification state: {error}",
+                file=sys.stderr,
+            )
+            return 2
+        return 0
 
     if args.kind == "heartbeat":
         if (
@@ -635,6 +752,7 @@ def main():
             or args.max_age_hours is not None
             or not args.github_output
             or args.missing is None
+            or args.verification_failed is not None
         ):
             parser.error(
                 "--kind heartbeat requires --missing, --state, and "
@@ -662,6 +780,7 @@ def main():
             or not args.state
             or args.max_age_hours is None
             or not args.github_output
+            or args.verification_failed is not None
         ):
             parser.error(
                 "--kind freshness requires --csv, --state, --max-age-hours, "
@@ -688,6 +807,7 @@ def main():
             or args.max_age_hours is not None
             or args.github_output
             or args.missing
+            or args.verification_failed is not None
         ):
             parser.error("--send requires --input and cannot be combined with --output")
         try:
@@ -712,6 +832,7 @@ def main():
         or args.github_output
         or args.max_age_hours is not None
         or args.missing
+        or args.verification_failed is not None
     ):
         parser.error("--kind requires --output and cannot be combined with --input")
 
@@ -744,6 +865,11 @@ def main():
                 provider,
                 os.environ["LAST_SUCCESSFUL_RUN_AT"],
                 os.environ["MONITORED_WORKFLOW_URL"],
+            )
+        elif args.kind == "github-api-recovery":
+            payload = build_github_api_recovery_payload(
+                provider,
+                os.environ["WATCHDOG_WORKFLOW_URL"],
             )
         elif args.kind == "heartbeat-verification-failure":
             payload = build_heartbeat_verification_failure_payload(

@@ -267,6 +267,36 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             "Send the heartbeat-verification failure alert",
             watchdog,
         )
+        self.assertIn("--kind github-api-verification", watchdog)
+        self.assertIn("--verification-failed", watchdog)
+        self.assertIn("id: api_transition", watchdog)
+        self.assertIn(
+            "steps.api_transition.outputs.github_api_recovered == 'true'",
+            watchdog,
+        )
+        self.assertIn("--kind github-api-recovery", watchdog)
+        self.assertIn("sepolia-github-api-recovered-alert.json", watchdog)
+        self.assertIn("WATCHDOG_WORKFLOW_URL:", watchdog)
+        github_api_send = workflow_step_script(
+            watchdog,
+            "Send the GitHub API recovery alert",
+        )
+        github_api_send_start = watchdog.index(
+            "      - name: Send the GitHub API recovery alert"
+        )
+        github_api_send_end = watchdog.find("\n      - name:", github_api_send_start)
+        self.assertIn(
+            "TEAM_ALERT_PROVIDER: ${{ vars.TEAM_ALERT_PROVIDER }}",
+            watchdog[github_api_send_start:github_api_send_end],
+        )
+        self.assertIn("--send", github_api_send)
+        api_transition_position = watchdog.index(
+            "      - name: Assess GitHub API verification transition"
+        )
+        heartbeat_transition_position = watchdog.index(
+            "      - name: Assess heartbeat alert transition"
+        )
+        self.assertLess(api_transition_position, heartbeat_transition_position)
         verification_send = workflow_step_script(
             watchdog,
             "Send the heartbeat-verification failure alert",
@@ -309,12 +339,13 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         )
         for send_step in (
             "Send the heartbeat-verification failure alert",
+            "Send the GitHub API recovery alert",
             "Send the missing-heartbeat alert",
             "Send the heartbeat-recovered alert",
         ):
             self.assertLess(watchdog.index(f"name: {send_step}"), state_save_position)
         self.assertIn(
-            "if: success() && steps.heartbeat.outputs.verification_failed != 'true'",
+            "if: success()",
             watchdog[state_save_position:],
         )
         save_script = workflow_step_script(
@@ -446,6 +477,28 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             check=True,
         )
 
+    def _assess_github_api_verification(
+        self, state_path, output_path, verification_failed
+    ):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPOSITORY_ROOT / "contracts" / "scripts" / "team_alert.py"),
+                "--kind",
+                "github-api-verification",
+                "--verification-failed",
+                str(verification_failed).lower(),
+                "--state",
+                str(state_path),
+                "--github-output",
+                str(output_path),
+            ],
+            cwd=REPOSITORY_ROOT,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
     def test_heartbeat_state_survives_a_later_run_and_recovery(self):
         watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
         load_script = workflow_step_script(
@@ -551,6 +604,116 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             )
             self.assertTrue(
                 json.loads(durable_state.stdout)["missing_heartbeat"]
+            )
+
+    def test_github_api_recovery_persists_without_changing_heartbeat_state(self):
+        watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
+        load_script = workflow_step_script(
+            watchdog,
+            "Load heartbeat alert state from its durable branch",
+        )
+        save_script = workflow_step_script(
+            watchdog,
+            "Save heartbeat alert state for the next check",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            remote, checkout = self._make_heartbeat_state_repository(root, True)
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            state_path = runner_temp / "sepolia-heartbeat-alert-state.json"
+            output_path = runner_temp / "github-output.txt"
+
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self._assess_github_api_verification(
+                state_path, output_path, True
+            )
+            self.assertIn(
+                "github_api_recovered=false\n",
+                output_path.read_text(encoding="utf-8"),
+            )
+            self.assertTrue(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "missing_heartbeat"
+                ]
+            )
+            self._run_heartbeat_workflow_step(
+                save_script, checkout, runner_temp
+            )
+
+            durable_failure_state = self._run_git(
+                remote,
+                "show",
+                "refs/heads/sepolia-heartbeat-state:"
+                "sepolia-heartbeat-alert-state.json",
+            )
+            self.assertEqual(
+                json.loads(durable_failure_state.stdout),
+                {
+                    "schema_version": 1,
+                    "missing_heartbeat": True,
+                    "github_api_verification_failed": True,
+                },
+            )
+
+            output_path.write_text("", encoding="utf-8")
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self._assess_github_api_verification(
+                state_path, output_path, False
+            )
+            self.assertIn(
+                "github_api_recovered=true\n",
+                output_path.read_text(encoding="utf-8"),
+            )
+            self.assertTrue(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "missing_heartbeat"
+                ]
+            )
+            self._assess_heartbeat(state_path, output_path, True)
+            outputs = output_path.read_text(encoding="utf-8")
+            self.assertIn("github_api_recovered=true\n", outputs)
+            self.assertIn("heartbeat_alert_due=false\n", outputs)
+            self.assertIn("heartbeat_recovered=false\n", outputs)
+            self._run_heartbeat_workflow_step(
+                save_script, checkout, runner_temp
+            )
+
+            durable_recovered_state = self._run_git(
+                remote,
+                "show",
+                "refs/heads/sepolia-heartbeat-state:"
+                "sepolia-heartbeat-alert-state.json",
+            )
+            self.assertEqual(
+                json.loads(durable_recovered_state.stdout),
+                {
+                    "schema_version": 1,
+                    "missing_heartbeat": True,
+                    "github_api_verification_failed": False,
+                },
+            )
+
+            output_path.write_text("", encoding="utf-8")
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self._assess_github_api_verification(
+                state_path, output_path, False
+            )
+            self.assertIn(
+                "github_api_recovered=false\n",
+                output_path.read_text(encoding="utf-8"),
+            )
+            self.assertTrue(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "missing_heartbeat"
+                ]
             )
 
     def test_stale_heartbeat_writer_cannot_overwrite_a_newer_transition(self):
