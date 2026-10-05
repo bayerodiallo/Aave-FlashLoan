@@ -571,6 +571,137 @@ class TeamAlertPayloadTests(unittest.TestCase):
                     )
                     output_path.write_text("", encoding="utf-8")
 
+    def test_failed_heartbeat_notifications_retry_without_replacing_saved_state(self):
+        cases = (
+            {
+                "name": "missing heartbeat",
+                "saved_missing": False,
+                "observed_missing": True,
+                "due_output": "heartbeat_alert_due=true\n",
+                "other_output": "heartbeat_recovered=false\n",
+                "payload": build_missing_heartbeat_payload(
+                    "slack",
+                    "2026-10-02T00:00:00Z",
+                    "9.25",
+                    "8",
+                    RUN_URL,
+                ),
+            },
+            {
+                "name": "heartbeat recovery",
+                "saved_missing": True,
+                "observed_missing": False,
+                "due_output": "heartbeat_recovered=true\n",
+                "other_output": "heartbeat_alert_due=false\n",
+                "payload": build_heartbeat_recovery_payload(
+                    "slack",
+                    "2026-10-02T00:00:00Z",
+                    RUN_URL,
+                ),
+            },
+        )
+
+        for case in cases:
+            with self.subTest(transition=case["name"]):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    saved_state_path = root / "saved-state.json"
+                    saved_state_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": 1,
+                                "missing_heartbeat": case["saved_missing"],
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+
+                    def run_watchdog_pass(delivery_succeeds):
+                        runner_state_path = root / "runner-state.json"
+                        runner_state_path.write_bytes(saved_state_path.read_bytes())
+                        output_path = root / "github-output.txt"
+                        command = [
+                            sys.executable,
+                            str(SCRIPT_PATH),
+                            "--kind",
+                            "heartbeat",
+                            "--missing",
+                            str(case["observed_missing"]).lower(),
+                            "--state",
+                            str(runner_state_path),
+                            "--github-output",
+                            str(output_path),
+                        ]
+                        transition_result = subprocess.run(
+                            command,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(
+                            transition_result.returncode,
+                            0,
+                            transition_result.stderr,
+                        )
+                        outputs = output_path.read_text(encoding="utf-8")
+                        self.assertIn(case["due_output"], outputs)
+                        self.assertIn(case["other_output"], outputs)
+
+                        payload_path = root / "alert-payload.json"
+                        payload_path.write_text(
+                            json.dumps(case["payload"]),
+                            encoding="utf-8",
+                        )
+                        with patch(
+                            "sys.argv",
+                            [
+                                "team_alert.py",
+                                "--send",
+                                "--input",
+                                str(payload_path),
+                            ],
+                        ):
+                            with patch.dict(
+                                os.environ,
+                                {
+                                    "TEAM_ALERT_PROVIDER": "slack",
+                                    "TEAM_ALERT_WEBHOOK_URL": WEBHOOK_URL,
+                                },
+                            ):
+                                with patch(
+                                    "team_alert.deliver_webhook",
+                                    return_value=delivery_succeeds,
+                                ) as deliver_webhook:
+                                    send_result = main()
+
+                        self.assertEqual(send_result, 0 if delivery_succeeds else 1)
+                        deliver_webhook.assert_called_once_with(
+                            "slack",
+                            WEBHOOK_URL,
+                            str(payload_path),
+                        )
+                        if delivery_succeeds:
+                            saved_state_path.write_bytes(
+                                runner_state_path.read_bytes()
+                            )
+
+                    run_watchdog_pass(delivery_succeeds=False)
+                    self.assertEqual(
+                        json.loads(saved_state_path.read_text(encoding="utf-8"))[
+                            "missing_heartbeat"
+                        ],
+                        case["saved_missing"],
+                    )
+
+                    run_watchdog_pass(delivery_succeeds=True)
+                    self.assertEqual(
+                        json.loads(saved_state_path.read_text(encoding="utf-8"))[
+                            "missing_heartbeat"
+                        ],
+                        case["observed_missing"],
+                    )
+
     def test_corrupt_heartbeat_state_fails_instead_of_resetting_the_latch(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             state_path = Path(temp_dir) / "heartbeat-alert-state.json"

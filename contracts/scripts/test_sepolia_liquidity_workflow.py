@@ -296,6 +296,19 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             "/actions/workflows/check-sepolia-liquidity.yml",
             watchdog,
         )
+        state_save_position = watchdog.index(
+            "      - name: Save heartbeat alert state for the next check"
+        )
+        for send_step in (
+            "Send the heartbeat-verification failure alert",
+            "Send the missing-heartbeat alert",
+            "Send the heartbeat-recovered alert",
+        ):
+            self.assertLess(watchdog.index(f"name: {send_step}"), state_save_position)
+        self.assertIn(
+            "if: success() && steps.heartbeat.outputs.verification_failed != 'true'",
+            watchdog[state_save_position:],
+        )
 
     def test_watchdog_distinguishes_github_api_failure_from_missing_heartbeat(self):
         watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
