@@ -6,7 +6,7 @@ on:
 
 permissions:
   actions: read
-  contents: read
+  contents: write
 
 concurrency:
   group: sepolia-monitor-heartbeat-watchdog
@@ -20,42 +20,29 @@ jobs:
       - name: Check out the alert payload builder
         uses: actions/checkout@v4
 
-      - name: Find the latest saved heartbeat alert state
+      - name: Load heartbeat alert state from its durable branch
         id: saved_state
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          run_id="$(gh api \
-            --method GET \
-            "repos/${GITHUB_REPOSITORY}/actions/artifacts" \
-            -f name=sepolia-heartbeat-alert-state \
-            -F per_page=1 \
-            --jq '[.artifacts[] | select(.expired == false)] | first | .workflow_run.id // empty')"
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-
-      - name: Download the latest saved heartbeat alert state
-        if: steps.saved_state.outputs.run_id != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: sepolia-heartbeat-alert-state
-          path: ${{ runner.temp }}/heartbeat-alert-state
-          run-id: ${{ steps.saved_state.outputs.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Prepare heartbeat state
-        env:
           RUNNER_TEMP: ${{ runner.temp }}
-          SAVED_RUN_ID: ${{ steps.saved_state.outputs.run_id }}
+          STATE_BRANCH: sepolia-heartbeat-state
         run: |
           set -euo pipefail
-          if [ -n "$SAVED_RUN_ID" ]; then
-            saved_state="$RUNNER_TEMP/heartbeat-alert-state/sepolia-heartbeat-alert-state.json"
-            if [ ! -f "$saved_state" ]; then
-              echo "The saved heartbeat alert state artifact is missing its state file." >&2
-              exit 1
+          state_file="sepolia-heartbeat-alert-state.json"
+          base_file="$RUNNER_TEMP/sepolia-heartbeat-alert-state.base"
+          if git ls-remote --exit-code --heads origin \
+              "refs/heads/$STATE_BRANCH" >/dev/null; then
+            git fetch --no-tags origin "refs/heads/$STATE_BRANCH"
+            state_commit="$(git rev-parse FETCH_HEAD)"
+            git show "$state_commit:$state_file" \
+              > "$RUNNER_TEMP/$state_file"
+            printf '%s\n' "$state_commit" > "$base_file"
+          else
+            status=$?
+            if [ "$status" -ne 2 ]; then
+              echo "Could not read the durable heartbeat state branch." >&2
+              exit "$status"
             fi
-            cp "$saved_state" "$RUNNER_TEMP/sepolia-heartbeat-alert-state.json"
+            : > "$base_file"
           fi
 
       - name: Check the latest successful scheduled monitor run
@@ -198,9 +185,48 @@ jobs:
 
       - name: Save heartbeat alert state for the next check
         if: success() && steps.heartbeat.outputs.verification_failed != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: sepolia-heartbeat-alert-state
-          path: ${{ runner.temp }}/sepolia-heartbeat-alert-state.json
-          if-no-files-found: error
-          retention-days: 90
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          STATE_BRANCH: sepolia-heartbeat-state
+        run: |
+          set -euo pipefail
+          state_file="sepolia-heartbeat-alert-state.json"
+          state_path="$RUNNER_TEMP/$state_file"
+          base_file="$RUNNER_TEMP/sepolia-heartbeat-alert-state.base"
+          expected_base="$(cat "$base_file")"
+
+          if [ -n "$expected_base" ]; then
+            git fetch --no-tags origin "refs/heads/$STATE_BRANCH"
+            current_base="$(git rev-parse FETCH_HEAD)"
+            if [ "$current_base" != "$expected_base" ]; then
+              echo "Heartbeat state changed during this run; refusing to overwrite it." >&2
+              exit 1
+            fi
+            git switch --detach "$expected_base"
+          else
+            if git ls-remote --exit-code --heads origin \
+                "refs/heads/$STATE_BRANCH" >/dev/null; then
+              echo "Heartbeat state was created during this run; refusing to overwrite it." >&2
+              exit 1
+            else
+              status=$?
+              if [ "$status" -ne 2 ]; then
+                echo "Could not verify the durable heartbeat state branch." >&2
+                exit "$status"
+              fi
+            fi
+            git switch --orphan "$STATE_BRANCH"
+          fi
+
+          cp "$state_path" "$state_file"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$state_file"
+          if git diff --cached --quiet; then
+            echo "Heartbeat state is unchanged; skipping the branch update."
+            exit 0
+          fi
+          git commit -m "Update Sepolia heartbeat alert state"
+          git push \
+            --force-with-lease="refs/heads/$STATE_BRANCH:$expected_base" \
+            origin "HEAD:refs/heads/$STATE_BRANCH"

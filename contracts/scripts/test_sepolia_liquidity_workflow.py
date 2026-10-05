@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -230,13 +231,20 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
         self.assertNotIn('cron: "17 * * * *"', self.workflow)
         self.assertIn('cron: "0 */6 * * *"', self.workflow)
         self.assertIn("actions: read", watchdog)
+        self.assertIn("contents: write", watchdog)
         self.assertIn("concurrency:", watchdog)
         self.assertIn("group: sepolia-monitor-heartbeat-watchdog", watchdog)
         self.assertIn("cancel-in-progress: false", watchdog)
-        self.assertIn("actions/artifacts", watchdog)
-        self.assertIn("actions/download-artifact@v4", watchdog)
-        self.assertIn("actions/upload-artifact@v4", watchdog)
-        self.assertIn("retention-days: 90", watchdog)
+        self.assertNotIn("actions/artifacts", watchdog)
+        self.assertNotIn("actions/download-artifact", watchdog)
+        self.assertNotIn("actions/upload-artifact", watchdog)
+        self.assertNotIn("retention-days:", watchdog)
+        self.assertIn("sepolia-heartbeat-state", watchdog)
+        self.assertIn("git ls-remote", watchdog)
+        self.assertIn("git fetch --no-tags origin", watchdog)
+        self.assertIn("git show", watchdog)
+        self.assertIn("git switch --orphan", watchdog)
+        self.assertIn("--force-with-lease=", watchdog)
         self.assertIn("if: success()", watchdog)
         self.assertIn("event=schedule", watchdog)
         self.assertIn("status=success", watchdog)
@@ -309,6 +317,320 @@ class SepoliaLiquidityWorkflowTests(unittest.TestCase):
             "if: success() && steps.heartbeat.outputs.verification_failed != 'true'",
             watchdog[state_save_position:],
         )
+        save_script = workflow_step_script(
+            watchdog,
+            "Save heartbeat alert state for the next check",
+        )
+        self.assertIn('if [ "$current_base" != "$expected_base" ]; then', save_script)
+        self.assertIn("refusing to overwrite it", save_script)
+        self.assertIn("git diff --cached --quiet", save_script)
+        self.assertIn("git push", save_script)
+
+    def _run_git(self, cwd, *args, check=True):
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            text=True,
+            capture_output=True,
+            check=check,
+        )
+
+    def _make_heartbeat_state_repository(self, root, missing_heartbeat):
+        remote = root / "heartbeat-state.git"
+        checkout = root / "checkout"
+        remote.mkdir()
+        checkout.mkdir()
+        self._run_git(remote, "init", "--bare")
+        self._run_git(checkout, "init", "-b", "main")
+        self._run_git(checkout, "remote", "add", "origin", str(remote))
+        (checkout / "README.md").write_text("test\n", encoding="utf-8")
+        self._run_git(checkout, "add", "README.md")
+        self._run_git(
+            checkout,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "initial commit",
+        )
+        self._run_git(
+            checkout,
+            "push",
+            "--set-upstream",
+            "origin",
+            "main",
+        )
+
+        if missing_heartbeat is not None:
+            state_file = "sepolia-heartbeat-alert-state.json"
+            state_path = checkout / state_file
+            self._run_git(
+                checkout,
+                "switch",
+                "--orphan",
+                "sepolia-heartbeat-state",
+            )
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "missing_heartbeat": missing_heartbeat,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self._run_git(checkout, "add", state_file)
+            self._run_git(
+                checkout,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "initial heartbeat state",
+            )
+            self._run_git(
+                checkout,
+                "push",
+                "origin",
+                "HEAD:refs/heads/sepolia-heartbeat-state",
+            )
+            self._run_git(checkout, "switch", "main")
+        return remote, checkout
+
+    def _run_heartbeat_workflow_step(
+        self,
+        script,
+        checkout,
+        runner_temp,
+        *,
+        check=True,
+    ):
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "RUNNER_TEMP": str(runner_temp),
+                "STATE_BRANCH": "sepolia-heartbeat-state",
+            }
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=checkout,
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=check,
+        )
+
+    def _assess_heartbeat(self, state_path, output_path, missing):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPOSITORY_ROOT / "contracts" / "scripts" / "team_alert.py"),
+                "--kind",
+                "heartbeat",
+                "--missing",
+                str(missing).lower(),
+                "--state",
+                str(state_path),
+                "--github-output",
+                str(output_path),
+            ],
+            cwd=REPOSITORY_ROOT,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    def test_heartbeat_state_survives_a_later_run_and_recovery(self):
+        watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
+        load_script = workflow_step_script(
+            watchdog,
+            "Load heartbeat alert state from its durable branch",
+        )
+        save_script = workflow_step_script(
+            watchdog,
+            "Save heartbeat alert state for the next check",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            remote, checkout = self._make_heartbeat_state_repository(root, True)
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            state_path = runner_temp / "sepolia-heartbeat-alert-state.json"
+            base_path = runner_temp / "sepolia-heartbeat-alert-state.base"
+            output_path = runner_temp / "github-output.txt"
+
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self.assertTrue(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "missing_heartbeat"
+                ]
+            )
+            self.assertTrue(base_path.read_text(encoding="utf-8").strip())
+
+            self._assess_heartbeat(state_path, output_path, True)
+            self.assertIn(
+                "heartbeat_alert_due=false",
+                output_path.read_text(encoding="utf-8"),
+            )
+            output_path.write_text("", encoding="utf-8")
+            self._assess_heartbeat(state_path, output_path, False)
+            self.assertIn(
+                "heartbeat_recovered=true",
+                output_path.read_text(encoding="utf-8"),
+            )
+            self._run_heartbeat_workflow_step(
+                save_script, checkout, runner_temp
+            )
+            durable_state = self._run_git(
+                remote,
+                "show",
+                "refs/heads/sepolia-heartbeat-state:"
+                "sepolia-heartbeat-alert-state.json",
+            )
+            self.assertFalse(
+                json.loads(durable_state.stdout)["missing_heartbeat"]
+            )
+
+            output_path.write_text("", encoding="utf-8")
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self._assess_heartbeat(state_path, output_path, False)
+            transition_output = output_path.read_text(encoding="utf-8")
+            self.assertIn("heartbeat_recovered=false", transition_output)
+            self.assertIn("heartbeat_alert_due=false", transition_output)
+
+    def test_first_heartbeat_check_creates_the_durable_state_branch(self):
+        watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
+        load_script = workflow_step_script(
+            watchdog,
+            "Load heartbeat alert state from its durable branch",
+        )
+        save_script = workflow_step_script(
+            watchdog,
+            "Save heartbeat alert state for the next check",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            remote, checkout = self._make_heartbeat_state_repository(root, None)
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            state_path = runner_temp / "sepolia-heartbeat-alert-state.json"
+            base_path = runner_temp / "sepolia-heartbeat-alert-state.base"
+            output_path = runner_temp / "github-output.txt"
+
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self.assertEqual(base_path.read_text(encoding="utf-8"), "")
+            self.assertFalse(state_path.exists())
+            self._assess_heartbeat(state_path, output_path, True)
+            self.assertIn(
+                "heartbeat_alert_due=true",
+                output_path.read_text(encoding="utf-8"),
+            )
+            self._run_heartbeat_workflow_step(
+                save_script, checkout, runner_temp
+            )
+
+            durable_state = self._run_git(
+                remote,
+                "show",
+                "refs/heads/sepolia-heartbeat-state:"
+                "sepolia-heartbeat-alert-state.json",
+            )
+            self.assertTrue(
+                json.loads(durable_state.stdout)["missing_heartbeat"]
+            )
+
+    def test_stale_heartbeat_writer_cannot_overwrite_a_newer_transition(self):
+        watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
+        load_script = workflow_step_script(
+            watchdog,
+            "Load heartbeat alert state from its durable branch",
+        )
+        save_script = workflow_step_script(
+            watchdog,
+            "Save heartbeat alert state for the next check",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            remote, checkout = self._make_heartbeat_state_repository(root, True)
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            state_path = runner_temp / "sepolia-heartbeat-alert-state.json"
+            output_path = runner_temp / "github-output.txt"
+
+            self._run_heartbeat_workflow_step(
+                load_script, checkout, runner_temp
+            )
+            self._assess_heartbeat(state_path, output_path, False)
+
+            competitor = root / "competitor"
+            self._run_git(
+                root,
+                "clone",
+                str(remote),
+                str(competitor),
+            )
+            self._run_git(
+                competitor,
+                "fetch",
+                "origin",
+                "refs/heads/sepolia-heartbeat-state",
+            )
+            self._run_git(
+                competitor,
+                "switch",
+                "--detach",
+                "FETCH_HEAD",
+            )
+            self._run_git(
+                competitor,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "newer heartbeat transition",
+            )
+            self._run_git(
+                competitor,
+                "push",
+                "origin",
+                "HEAD:refs/heads/sepolia-heartbeat-state",
+            )
+
+            save_result = self._run_heartbeat_workflow_step(
+                save_script,
+                checkout,
+                runner_temp,
+                check=False,
+            )
+            self.assertNotEqual(save_result.returncode, 0)
+            self.assertIn("refusing to overwrite it", save_result.stderr)
+            durable_state = self._run_git(
+                remote,
+                "show",
+                "refs/heads/sepolia-heartbeat-state:"
+                "sepolia-heartbeat-alert-state.json",
+            )
+            self.assertTrue(
+                json.loads(durable_state.stdout)["missing_heartbeat"]
+            )
 
     def test_watchdog_distinguishes_github_api_failure_from_missing_heartbeat(self):
         watchdog = WATCHDOG_WORKFLOW_PATH.read_text(encoding="utf-8")
