@@ -126,10 +126,18 @@ case "${1-}" in
   call)
     case "${3-}" in
       "aavePool()(address)")
-        printf '%s\n' "$TEST_IMMUTABLE_POOL"
+        if [[ "$TEST_IMMUTABLE_POOL_STATUS" -ne 0 ]]; then
+          echo "simulated immutable pool RPC failure" >&2
+          exit "$TEST_IMMUTABLE_POOL_STATUS"
+        fi
+        printf '%s\n' "$TEST_IMMUTABLE_POOL_RESPONSE"
         ;;
       "swapRouter()(address)")
-        printf '%s\n' "$TEST_IMMUTABLE_SWAP_ROUTER"
+        if [[ "$TEST_IMMUTABLE_SWAP_ROUTER_STATUS" -ne 0 ]]; then
+          echo "simulated immutable swap-router RPC failure" >&2
+          exit "$TEST_IMMUTABLE_SWAP_ROUTER_STATUS"
+        fi
+        printf '%s\n' "$TEST_IMMUTABLE_SWAP_ROUTER_RESPONSE"
         ;;
       *)
         echo "Unexpected cast call signature: ${3-}" >&2
@@ -498,6 +506,10 @@ run_deploy_case() {
     TEST_EXPECTED_RUNTIME_CODE="$EXPECTED_DEPLOYED_BYTECODE" \
     TEST_IMMUTABLE_POOL="$immutable_pool" \
     TEST_IMMUTABLE_SWAP_ROUTER="$immutable_swap_router" \
+    TEST_IMMUTABLE_POOL_STATUS="${TEST_IMMUTABLE_POOL_STATUS:-0}" \
+    TEST_IMMUTABLE_POOL_RESPONSE="${TEST_IMMUTABLE_POOL_RESPONSE:-$immutable_pool}" \
+    TEST_IMMUTABLE_SWAP_ROUTER_STATUS="${TEST_IMMUTABLE_SWAP_ROUTER_STATUS:-0}" \
+    TEST_IMMUTABLE_SWAP_ROUTER_RESPONSE="${TEST_IMMUTABLE_SWAP_ROUTER_RESPONSE:-$immutable_swap_router}" \
     TEST_FORGE_CREATE_STATUS="$forge_create_status" \
     TEST_RUNTIME_CODE_STATUS="$runtime_code_status" \
     TEST_OMIT_DEPLOYED_ADDRESS="$omit_deployed_address" \
@@ -785,6 +797,41 @@ assert_receipt_status_rejected() {
   fi
 
   assert_no_summary "a receipt with $expected_status status"
+}
+
+assert_immutable_getter_rejected() {
+  local getter="$1"
+  local expected_error="$2"
+  local expected_call_count="$3"
+
+  if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+    ! grep -Fq "$expected_error" "$LAST_CASE_DIR/output.log" ||
+    grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+    echo "FAIL: the $getter immutable getter failure was accepted or reported deployment success" >&2
+    cat "$LAST_CASE_DIR/output.log" >&2
+    exit 1
+  fi
+
+  if [[ "$(grep -c '^cast call ' "$LAST_CASE_DIR/calls.log")" -ne "$expected_call_count" ]] ||
+    ! grep -Fqx "cast call $EXPECTED_DEPLOYED_ADDRESS $getter()(address) --rpc-url $EXPECTED_SEPOLIA_RPC_URL" \
+      "$LAST_CASE_DIR/calls.log"; then
+    echo "FAIL: the $getter immutable getter response was not checked before stopping" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+
+  for file_pair in \
+    "$LAST_CASE_DIR/expected-existing-outputs.txt:$LAST_CASE_DIR/outputs.txt" \
+    "$LAST_CASE_DIR/expected-existing-summary.md:$LAST_CASE_DIR/summary.md" \
+    "$LAST_CASE_DIR/expected-existing-record.json:$LAST_CASE_DIR/deployment-record.json"; do
+    local expected_file="${file_pair%%:*}"
+    local actual_file="${file_pair#*:}"
+    if ! cmp -s "$expected_file" "$actual_file"; then
+      echo "FAIL: the $getter immutable getter failure changed prior publication data" >&2
+      diff -u "$expected_file" "$actual_file" >&2 || true
+      exit 1
+    fi
+  done
 }
 
 assert_verified_summary() {
@@ -1546,6 +1593,49 @@ if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
 fi
 assert_no_summary "constructor immutable mismatch"
 echo "PASS: constructor-specific immutable values are checked against deployment arguments"
+
+SIMULATED_IMMUTABLE_GETTER_FAILURE_STATUS=42
+TEST_IMMUTABLE_POOL_STATUS="$SIMULATED_IMMUTABLE_GETTER_FAILURE_STATUS" \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior GitHub output\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior deployment summary\n' \
+  run_deploy_case failed-immutable-pool-getter 11155111 "$EXPECTED_SIGNER" 0
+assert_immutable_getter_rejected aavePool \
+  'could not read the Aave pool constructor value' 1
+if ! grep -Fq 'simulated immutable pool RPC failure' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: the Aave pool getter RPC failure was not simulated" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: an Aave pool getter RPC failure preserves previous publication data"
+
+TEST_IMMUTABLE_POOL_RESPONSE="not-an-address" \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior GitHub output\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior deployment summary\n' \
+  run_deploy_case malformed-immutable-pool-getter 11155111 "$EXPECTED_SIGNER" 0
+assert_immutable_getter_rejected aavePool \
+  'the Aave pool constructor value was not a valid address' 1
+echo "PASS: a malformed Aave pool getter response preserves previous publication data"
+
+TEST_IMMUTABLE_SWAP_ROUTER_STATUS="$SIMULATED_IMMUTABLE_GETTER_FAILURE_STATUS" \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior GitHub output\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior deployment summary\n' \
+  run_deploy_case failed-immutable-swap-router-getter 11155111 "$EXPECTED_SIGNER" 0
+assert_immutable_getter_rejected swapRouter \
+  'could not read the swap router constructor value' 2
+if ! grep -Fq 'simulated immutable swap-router RPC failure' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: the swap-router getter RPC failure was not simulated" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+echo "PASS: a swap-router getter RPC failure preserves previous publication data"
+
+TEST_IMMUTABLE_SWAP_ROUTER_RESPONSE="0x1234" \
+  TEST_PUBLICATION_OUTPUT_INITIAL=$'prior GitHub output\n' \
+  TEST_PUBLICATION_SUMMARY_INITIAL=$'prior deployment summary\n' \
+  run_deploy_case malformed-immutable-swap-router-getter 11155111 "$EXPECTED_SIGNER" 0
+assert_immutable_getter_rejected swapRouter \
+  'the swap router constructor value was not a valid address' 2
+echo "PASS: a malformed swap-router getter response preserves previous publication data"
 
 run_deploy_case malformed-runtime-code 11155111 "$EXPECTED_SIGNER" 0 \
   success 0x1 0xnot-hex

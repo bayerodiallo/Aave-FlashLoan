@@ -486,6 +486,10 @@ verify_immutable_address() {
     echo "Deployment failed verification: could not read the $immutable_name constructor value at $RECEIPT_ADDRESS." >&2
     exit 1
   fi
+  if [[ ! "$actual_address" =~ ^0x[[:xdigit:]]{40}$ ]]; then
+    echo "Deployment failed verification: the $immutable_name constructor value was not a valid address." >&2
+    exit 1
+  fi
   if [[ "${actual_address,,}" != "$expected_address" ]]; then
     echo "Deployment failed verification: the $immutable_name constructor value did not match the expected deployment argument." >&2
     exit 1
