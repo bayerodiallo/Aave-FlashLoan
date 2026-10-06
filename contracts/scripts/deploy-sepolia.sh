@@ -8,11 +8,6 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
 : "${SEPOLIA_RPC_URL:?Set SEPOLIA_RPC_URL to a Sepolia JSON-RPC endpoint}"
-: "${SEPOLIA_TEST_WALLET_PRIVATE_KEY:?Set the Replit secret for the Sepolia test wallet}"
-
-SIGNING_PRIVATE_KEY="$SEPOLIA_TEST_WALLET_PRIVATE_KEY"
-export -n SIGNING_PRIVATE_KEY
-unset SEPOLIA_TEST_WALLET_PRIVATE_KEY
 
 EXPECTED_TEST_WALLET="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
 POOL="0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951"
@@ -23,12 +18,52 @@ KEYSTORE_FILE=""
 KEYSTORE_PASSWORD_FILE=""
 PUBLICATION_TMP_DIR=""
 RECORD_TMP=""
+PENDING_TMP=""
 PUBLICATION_ACTIVE=0
 RECORD_REPLACEMENT_IN_PROGRESS=0
+
+if [[ -n "${SEPOLIA_PENDING_DEPLOYMENT_FILE:-}" ]]; then
+  PENDING_DEPLOYMENT_FILE="$SEPOLIA_PENDING_DEPLOYMENT_FILE"
+elif [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
+  PENDING_DEPLOYMENT_FILE="${SEPOLIA_DEPLOYMENT_RECORD}.pending"
+else
+  PENDING_DEPLOYMENT_FILE="$SCRIPT_DIR/../deployment-record.json.pending"
+fi
+
+PENDING_RESUME=0
+TRANSACTION_HASH=""
+DEPLOYED_ADDRESS=""
+if [[ -L "$PENDING_DEPLOYMENT_FILE" || -e "$PENDING_DEPLOYMENT_FILE" ]]; then
+  if [[ -L "$PENDING_DEPLOYMENT_FILE" || ! -f "$PENDING_DEPLOYMENT_FILE" ]]; then
+    echo "Refusing deployment: the pending transaction path is not a regular file: $PENDING_DEPLOYMENT_FILE" >&2
+    exit 1
+  fi
+  PENDING_LINES=()
+  if ! mapfile -t PENDING_LINES < "$PENDING_DEPLOYMENT_FILE"; then
+    echo "Refusing deployment: the pending transaction could not be read." >&2
+    exit 1
+  fi
+  if [[ "${#PENDING_LINES[@]}" -ne 1 ||
+    ! "${PENDING_LINES[0]}" =~ ^0x[[:xdigit:]]{64}$ ]]; then
+    echo "Refusing deployment: the pending transaction state is invalid." >&2
+    exit 1
+  fi
+  TRANSACTION_HASH="${PENDING_LINES[0]}"
+  PENDING_RESUME=1
+  unset SEPOLIA_TEST_WALLET_PRIVATE_KEY SIGNING_PRIVATE_KEY
+else
+  : "${SEPOLIA_TEST_WALLET_PRIVATE_KEY:?Set the Replit secret for the Sepolia test wallet}"
+  SIGNING_PRIVATE_KEY="$SEPOLIA_TEST_WALLET_PRIVATE_KEY"
+  export -n SIGNING_PRIVATE_KEY
+  unset SEPOLIA_TEST_WALLET_PRIVATE_KEY
+fi
 
 cleanup_temporary_files() {
   if [[ -n "$RECORD_TMP" ]]; then
     rm -f -- "$RECORD_TMP"
+  fi
+  if [[ -n "$PENDING_TMP" ]]; then
+    rm -f -- "$PENDING_TMP"
   fi
   if [[ -n "$PUBLICATION_TMP_DIR" ]]; then
     rm -rf -- "$PUBLICATION_TMP_DIR"
@@ -83,139 +118,174 @@ if [[ "$CHAIN_ID" != "11155111" ]]; then
   exit 1
 fi
 
-ORIGINAL_UMASK="$(umask)"
-umask 077
-if ! SIGNING_TMP_DIR="$(mktemp -d)"; then
-  echo "Refusing deployment: could not create a temporary signing directory." >&2
-  exit 1
-fi
-KEYSTORE_DIR="$SIGNING_TMP_DIR/keystores"
-KEYSTORE_FILE="$KEYSTORE_DIR/sepolia-test-wallet"
-KEYSTORE_PASSWORD_FILE="$SIGNING_TMP_DIR/keystore-password"
-if ! mkdir -m 700 -- "$KEYSTORE_DIR"; then
-  echo "Refusing deployment: could not prepare a temporary signing keystore." >&2
-  exit 1
-fi
-unset KEYSTORE_PASSWORD
-if ! KEYSTORE_PASSWORD="$(openssl rand -hex 32)"; then
-  echo "Refusing deployment: could not generate a temporary keystore password." >&2
-  exit 1
-fi
-if ! printf '%s\n' "$KEYSTORE_PASSWORD" > "$KEYSTORE_PASSWORD_FILE"; then
-  echo "Refusing deployment: could not save the temporary keystore password." >&2
-  exit 1
-fi
-chmod 600 -- "$KEYSTORE_PASSWORD_FILE"
-umask "$ORIGINAL_UMASK"
+if [[ "$PENDING_RESUME" -eq 0 ]]; then
+  ORIGINAL_UMASK="$(umask)"
+  umask 077
+  if ! SIGNING_TMP_DIR="$(mktemp -d)"; then
+    echo "Refusing deployment: could not create a temporary signing directory." >&2
+    exit 1
+  fi
+  KEYSTORE_DIR="$SIGNING_TMP_DIR/keystores"
+  KEYSTORE_FILE="$KEYSTORE_DIR/sepolia-test-wallet"
+  KEYSTORE_PASSWORD_FILE="$SIGNING_TMP_DIR/keystore-password"
+  if ! mkdir -m 700 -- "$KEYSTORE_DIR"; then
+    echo "Refusing deployment: could not prepare a temporary signing keystore." >&2
+    exit 1
+  fi
+  unset KEYSTORE_PASSWORD
+  if ! KEYSTORE_PASSWORD="$(openssl rand -hex 32)"; then
+    echo "Refusing deployment: could not generate a temporary keystore password." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$KEYSTORE_PASSWORD" > "$KEYSTORE_PASSWORD_FILE"; then
+    echo "Refusing deployment: could not save the temporary keystore password." >&2
+    exit 1
+  fi
+  chmod 600 -- "$KEYSTORE_PASSWORD_FILE"
+  umask "$ORIGINAL_UMASK"
 
-if printf '%s\n%s\n%s\n' \
-  "$SIGNING_PRIVATE_KEY" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" |
-  SEPOLIA_KEYSTORE_DIR="$KEYSTORE_DIR" \
-    env -u SIGNING_PRIVATE_KEY -u SEPOLIA_TEST_WALLET_PRIVATE_KEY \
-      timeout 30s script -qefc \
-        'cast wallet import sepolia-test-wallet --interactive --keystore-dir "$SEPOLIA_KEYSTORE_DIR"' \
-        /dev/null > /dev/null 2>&1; then
-  :
-else
-  KEYSTORE_IMPORT_STATUS=$?
-  unset SIGNING_PRIVATE_KEY KEYSTORE_PASSWORD
-  echo "Refusing deployment: could not prepare the temporary signing keystore." >&2
-  exit "$KEYSTORE_IMPORT_STATUS"
-fi
-unset KEYSTORE_PASSWORD
+  if printf '%s\n%s\n%s\n' \
+    "$SIGNING_PRIVATE_KEY" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" |
+    SEPOLIA_KEYSTORE_DIR="$KEYSTORE_DIR" \
+      env -u SIGNING_PRIVATE_KEY -u SEPOLIA_TEST_WALLET_PRIVATE_KEY \
+        timeout 30s script -qefc \
+          'cast wallet import sepolia-test-wallet --interactive --keystore-dir "$SEPOLIA_KEYSTORE_DIR"' \
+          /dev/null > /dev/null 2>&1; then
+    :
+  else
+    KEYSTORE_IMPORT_STATUS=$?
+    unset SIGNING_PRIVATE_KEY KEYSTORE_PASSWORD
+    echo "Refusing deployment: could not prepare the temporary signing keystore." >&2
+    exit "$KEYSTORE_IMPORT_STATUS"
+  fi
+  unset KEYSTORE_PASSWORD
 
-if DEPLOYER="$(
-  cast wallet address \
-    --keystore "$KEYSTORE_FILE" \
-    --password-file "$KEYSTORE_PASSWORD_FILE" 2>/dev/null |
-    tr '[:upper:]' '[:lower:]'
-)"; then
-  :
-else
-  WALLET_LOOKUP_STATUS=$?
-  echo "Refusing deployment: could not check the designated Sepolia test wallet (lookup exited with status $WALLET_LOOKUP_STATUS)." >&2
-  exit "$WALLET_LOOKUP_STATUS"
-fi
-if [[ "$DEPLOYER" != "$EXPECTED_TEST_WALLET" ]]; then
-  echo "Refusing deployment: signer is not the designated Sepolia test wallet." >&2
-  exit 1
-fi
+  if DEPLOYER="$(
+    cast wallet address \
+      --keystore "$KEYSTORE_FILE" \
+      --password-file "$KEYSTORE_PASSWORD_FILE" 2>/dev/null |
+      tr '[:upper:]' '[:lower:]'
+  )"; then
+    :
+  else
+    WALLET_LOOKUP_STATUS=$?
+    echo "Refusing deployment: could not check the designated Sepolia test wallet (lookup exited with status $WALLET_LOOKUP_STATUS)." >&2
+    exit "$WALLET_LOOKUP_STATUS"
+  fi
+  if [[ "$DEPLOYER" != "$EXPECTED_TEST_WALLET" ]]; then
+    echo "Refusing deployment: signer is not the designated Sepolia test wallet." >&2
+    exit 1
+  fi
 
-echo "Running the historical regression and current Sepolia liquidity preflight..."
-FORGE_TEST_ARGS=(
-  --match-path
-  'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
-)
+  echo "Running the historical regression and current Sepolia liquidity preflight..."
+  FORGE_TEST_ARGS=(
+    --match-path
+    'integration/AaveV3LeverageFlashLoanSepolia.t.sol'
+  )
 
-# Replit provides solc directly; CI runners may let Foundry download the
-# version selected from the Solidity pragmas instead.
-if SOLC_BIN="$(command -v solc)"; then
-  FORGE_TEST_ARGS+=(--use "$SOLC_BIN")
-fi
+  # Replit provides solc directly; CI runners may let Foundry download the
+  # version selected from the Solidity pragmas instead.
+  if SOLC_BIN="$(command -v solc)"; then
+    FORGE_TEST_ARGS+=(--use "$SOLC_BIN")
+  fi
 
-if env -u SEPOLIA_TEST_WALLET_PRIVATE_KEY \
-  FOUNDRY_PROFILE=sepolia forge test "${FORGE_TEST_ARGS[@]}"; then
-  :
-else
-  PREFLIGHT_STATUS=$?
-  echo "Preflight failed with status $PREFLIGHT_STATUS." >&2
-  exit "$PREFLIGHT_STATUS"
-fi
+  if env -u SEPOLIA_TEST_WALLET_PRIVATE_KEY \
+    FOUNDRY_PROFILE=sepolia forge test "${FORGE_TEST_ARGS[@]}"; then
+    :
+  else
+    PREFLIGHT_STATUS=$?
+    echo "Preflight failed with status $PREFLIGHT_STATUS." >&2
+    exit "$PREFLIGHT_STATUS"
+  fi
 
-echo "Preflight passed. Deploying to Sepolia with the designated test wallet..."
-if DEPLOY_OUTPUT="$(
-  forge create \
-    --rpc-url "$SEPOLIA_RPC_URL" \
-    --keystore "$KEYSTORE_FILE" \
-    --password-file "$KEYSTORE_PASSWORD_FILE" \
-    --broadcast \
-    --color never \
-    --constructor-args "$POOL" "$SWAP_ROUTER_02" \
-    AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan 2>&1
-)"; then
-  unset SIGNING_PRIVATE_KEY
+  PENDING_DIR="$(dirname -- "$PENDING_DEPLOYMENT_FILE")"
+  if ! mkdir -p -- "$PENDING_DIR"; then
+    echo "Refusing deployment: the pending transaction directory could not be created." >&2
+    exit 1
+  fi
+  if [[ -L "$PENDING_DEPLOYMENT_FILE" || -e "$PENDING_DEPLOYMENT_FILE" ]]; then
+    echo "Refusing deployment: a pending transaction appeared before the new deployment could start." >&2
+    exit 1
+  fi
+  if ! PENDING_TMP="$(mktemp "${PENDING_DEPLOYMENT_FILE}.tmp.XXXXXX")"; then
+    echo "Refusing deployment: a temporary pending transaction file could not be created." >&2
+    exit 1
+  fi
+  if ! chmod 600 -- "$PENDING_TMP"; then
+    echo "Refusing deployment: the temporary pending transaction file could not be protected." >&2
+    exit 1
+  fi
+
+  echo "Preflight passed. Deploying to Sepolia with the designated test wallet..."
+  if DEPLOY_OUTPUT="$(
+    forge create \
+      --rpc-url "$SEPOLIA_RPC_URL" \
+      --keystore "$KEYSTORE_FILE" \
+      --password-file "$KEYSTORE_PASSWORD_FILE" \
+      --broadcast \
+      --color never \
+      --constructor-args "$POOL" "$SWAP_ROUTER_02" \
+      AaveV3LeverageFlashLoan.sol:AaveV3LeverageFlashLoan 2>&1
+  )"; then
+    unset SIGNING_PRIVATE_KEY
+  else
+    DEPLOY_STATUS=$?
+    SAFE_DEPLOY_OUTPUT="${DEPLOY_OUTPUT//"$SIGNING_PRIVATE_KEY"/[REDACTED]}"
+    unset SIGNING_PRIVATE_KEY
+    printf '%s\n' "$SAFE_DEPLOY_OUTPUT" >&2
+    echo "Deployment command failed with status $DEPLOY_STATUS." >&2
+    exit "$DEPLOY_STATUS"
+  fi
+
+  mapfile -t TRANSACTION_HASHES < <(
+    sed -n 's/^Transaction hash: //p' <<< "$DEPLOY_OUTPUT"
+  )
+  if [[ "${#TRANSACTION_HASHES[@]}" -eq 0 ]]; then
+    echo "Deployment failed verification: forge create did not report a transaction hash." >&2
+    exit 1
+  fi
+  TRANSACTION_HASH="${TRANSACTION_HASHES[0]}"
+  for CANDIDATE_TRANSACTION_HASH in "${TRANSACTION_HASHES[@]}"; do
+    if [[ "${CANDIDATE_TRANSACTION_HASH,,}" != "${TRANSACTION_HASH,,}" ]]; then
+      echo "Deployment failed verification: forge create reported conflicting transaction hashes." >&2
+      exit 1
+    fi
+  done
+  if [[ ! "$TRANSACTION_HASH" =~ ^0x[[:xdigit:]]{64}$ ]]; then
+    echo "Deployment failed verification: forge create did not report a valid transaction hash." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$TRANSACTION_HASH" > "$PENDING_TMP"; then
+    echo "Deployment failed verification: the pending transaction could not be saved." >&2
+    exit 1
+  fi
+  if ! mv -- "$PENDING_TMP" "$PENDING_DEPLOYMENT_FILE"; then
+    echo "Deployment failed verification: the pending transaction could not be saved." >&2
+    exit 1
+  fi
+  PENDING_TMP=""
   printf '%s\n' "$DEPLOY_OUTPUT"
-else
-  DEPLOY_STATUS=$?
-  SAFE_DEPLOY_OUTPUT="${DEPLOY_OUTPUT//"$SIGNING_PRIVATE_KEY"/[REDACTED]}"
-  unset SIGNING_PRIVATE_KEY
-  printf '%s\n' "$SAFE_DEPLOY_OUTPUT" >&2
-  echo "Deployment command failed with status $DEPLOY_STATUS." >&2
-  exit "$DEPLOY_STATUS"
-fi
 
-mapfile -t DEPLOYED_ADDRESSES < <(
-  sed -n 's/^Deployed to: //p' <<< "$DEPLOY_OUTPUT"
-)
-mapfile -t TRANSACTION_HASHES < <(
-  sed -n 's/^Transaction hash: //p' <<< "$DEPLOY_OUTPUT"
-)
-if [[ "${#DEPLOYED_ADDRESSES[@]}" -eq 0 ||
-  "${#TRANSACTION_HASHES[@]}" -eq 0 ]]; then
-  echo "Deployment failed verification: forge create did not report a contract address and transaction hash." >&2
-  exit 1
-fi
-DEPLOYED_ADDRESS="${DEPLOYED_ADDRESSES[0]}"
-for CANDIDATE_ADDRESS in "${DEPLOYED_ADDRESSES[@]}"; do
-  if [[ "${CANDIDATE_ADDRESS,,}" != "${DEPLOYED_ADDRESS,,}" ]]; then
-    echo "Deployment failed verification: forge create reported conflicting contract addresses." >&2
+  mapfile -t DEPLOYED_ADDRESSES < <(
+    sed -n 's/^Deployed to: //p' <<< "$DEPLOY_OUTPUT"
+  )
+  if [[ "${#DEPLOYED_ADDRESSES[@]}" -eq 0 ]]; then
+    echo "Deployment failed verification: forge create did not report a contract address." >&2
     exit 1
   fi
-done
-TRANSACTION_HASH="${TRANSACTION_HASHES[0]}"
-for CANDIDATE_TRANSACTION_HASH in "${TRANSACTION_HASHES[@]}"; do
-  if [[ "${CANDIDATE_TRANSACTION_HASH,,}" != "${TRANSACTION_HASH,,}" ]]; then
-    echo "Deployment failed verification: forge create reported conflicting transaction hashes." >&2
+  DEPLOYED_ADDRESS="${DEPLOYED_ADDRESSES[0]}"
+  for CANDIDATE_ADDRESS in "${DEPLOYED_ADDRESSES[@]}"; do
+    if [[ "${CANDIDATE_ADDRESS,,}" != "${DEPLOYED_ADDRESS,,}" ]]; then
+      echo "Deployment failed verification: forge create reported conflicting contract addresses." >&2
+      exit 1
+    fi
+  done
+  if [[ ! "$DEPLOYED_ADDRESS" =~ ^0x[[:xdigit:]]{40}$ ]]; then
+    echo "Deployment failed verification: forge create did not report a valid contract address." >&2
     exit 1
   fi
-done
-if [[ ! "$DEPLOYED_ADDRESS" =~ ^0x[[:xdigit:]]{40}$ ]]; then
-  echo "Deployment failed verification: forge create did not report a valid contract address." >&2
-  exit 1
-fi
-if [[ ! "$TRANSACTION_HASH" =~ ^0x[[:xdigit:]]{64}$ ]]; then
-  echo "Deployment failed verification: forge create did not report a valid transaction hash." >&2
-  exit 1
+else
+  echo "Resuming verification for pending Sepolia transaction $TRANSACTION_HASH."
 fi
 
 if POST_DEPLOY_CHAIN_ID="$(cast chain-id --rpc-url "$SEPOLIA_RPC_URL")"; then
@@ -276,10 +346,12 @@ if [[ "$RECEIPT_STATUS" != "0x1" && "$RECEIPT_STATUS" != "1" ]]; then
   exit 1
 fi
 if [[ ! "$RECEIPT_ADDRESS" =~ ^0x[[:xdigit:]]{40}$ ]] ||
-  [[ "${RECEIPT_ADDRESS,,}" != "${DEPLOYED_ADDRESS,,}" ]]; then
+  { [[ -n "$DEPLOYED_ADDRESS" ]] &&
+    [[ "${RECEIPT_ADDRESS,,}" != "${DEPLOYED_ADDRESS,,}" ]]; }; then
   echo "Deployment failed verification: the receipt contract address did not match the deployed address." >&2
   exit 1
 fi
+DEPLOYED_ADDRESS="$RECEIPT_ADDRESS"
 
 echo "Checking runtime code at $RECEIPT_ADDRESS on Sepolia..."
 if ! RUNTIME_CODE="$(cast code "$RECEIPT_ADDRESS" --rpc-url "$SEPOLIA_RPC_URL" 2>&1)"; then
@@ -588,5 +660,11 @@ if [[ -n "$RECORD_TMP" ]]; then
 fi
 RECORD_TMP=""
 PUBLICATION_ACTIVE=0
+
+if [[ -L "$PENDING_DEPLOYMENT_FILE" || ! -f "$PENDING_DEPLOYMENT_FILE" ]] ||
+  ! rm -f -- "$PENDING_DEPLOYMENT_FILE"; then
+  echo "Deployment results were published, but the pending transaction state could not be cleared." >&2
+  exit 1
+fi
 
 echo "Deployment confirmed on Sepolia: $RECEIPT_ADDRESS (transaction $TRANSACTION_HASH)."

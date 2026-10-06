@@ -6,3 +6,4 @@
 - [Git-safe backup revisions](git-safe-backup-revisions.md) — recheck HEAD after edits; automatic backup commits can advance the branch independently of source changes.
 - [Foundry interactive keystore imports](foundry-keystore-imports.md) — Cast's interactive key import needs a PTY; discard its transcript when handling secret input.
 - [Heartbeat alert delivery](heartbeat-alert-delivery.md) — persist incident transitions only after notifications succeed so failed sends remain retryable.
+- [Sepolia resume credentials](sepolia-resume-credentials.md) — unset signer environment variables entirely before recovery RPC calls; empty variables still propagate to child processes.

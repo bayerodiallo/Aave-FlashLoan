@@ -283,7 +283,9 @@ cat > "$STUB_BIN/mv" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "${TEST_FAIL_RECORD_SAVE:-}" == "1" ]]; then
+destination="${@: -1}"
+if [[ "${TEST_FAIL_RECORD_SAVE:-}" == "1" &&
+  "$destination" == "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
   echo "simulated deployment record save failure" >&2
   exit 76
 fi
@@ -433,11 +435,16 @@ run_deploy_case() {
   local output_initial="${TEST_PUBLICATION_OUTPUT_INITIAL:-}"
   local summary_initial="${TEST_PUBLICATION_SUMMARY_INITIAL:-}"
   local keystore_import_status="${TEST_KEYSTORE_IMPORT_STATUS:-0}"
+  local signing_key="$TEST_PRIVATE_KEY"
   local -a deploy_command=("$DEPLOY_SCRIPT")
+  local case_dir="$TEMP_DIR/$name"
+  local pending_file="${TEST_PENDING_FILE_OVERRIDE:-$case_dir/pending-transaction}"
+  if [[ "${TEST_RESUME_WITHOUT_SIGNER:-0}" == "1" ]]; then
+    signing_key=""
+  fi
   if [[ "${TEST_DEPLOY_TRACE:-0}" == "1" ]]; then
     deploy_command=(bash -x "$DEPLOY_SCRIPT")
   fi
-  local case_dir="$TEMP_DIR/$name"
   local github_output_path="$case_dir/outputs.txt"
   local github_summary_path="$case_dir/summary.md"
   mkdir -p "$case_dir"
@@ -458,12 +465,13 @@ run_deploy_case() {
   cp "$case_dir/deployment-record.json" "$case_dir/expected-existing-record.json"
 
   if SEPOLIA_RPC_URL="$EXPECTED_SEPOLIA_RPC_URL" \
-    SEPOLIA_TEST_WALLET_PRIVATE_KEY="$TEST_PRIVATE_KEY" \
+    SEPOLIA_TEST_WALLET_PRIVATE_KEY="$signing_key" \
     GITHUB_STEP_SUMMARY="$github_summary_path" \
     GITHUB_OUTPUT="$github_output_path" \
     GITHUB_RUN_ID=4242 \
     GITHUB_SHA=abcdef0123456789abcdef0123456789abcdef01 \
     SEPOLIA_DEPLOYMENT_RECORD="$case_dir/deployment-record.json" \
+    SEPOLIA_PENDING_DEPLOYMENT_FILE="$pending_file" \
     TEST_CALL_LOG="$case_dir/calls.log" \
     TEST_PROCESS_ARGS_LOG="$case_dir/process-args.log" \
     TEST_KEYSTORE_IMPORT_STDIN_OK="$case_dir/keystore-import-stdin-ok" \
@@ -514,7 +522,8 @@ run_deploy_case() {
   LAST_CASE_DIR="$case_dir"
   cat "$case_dir/stdout.log" "$case_dir/stderr.log" > "$case_dir/output.log"
   if [[ "$chain_id" == "11155111" && "$chain_id_status" -eq 0 &&
-    "$keystore_import_status" -eq 0 ]] &&
+    "$keystore_import_status" -eq 0 &&
+    "${TEST_RESUME_WITHOUT_SIGNER:-0}" != "1" ]] &&
     [[ ! -e "$case_dir/keystore-import-stdin-ok" ]]; then
     echo "FAIL: the signing key and generated password were not read from stdin by the keystore import" >&2
     cat "$case_dir/output.log" >&2
@@ -536,6 +545,11 @@ run_deploy_case() {
       exit 1
     fi
   done
+  if [[ "$LAST_EXIT_STATUS" -eq 0 && -e "$pending_file" ]]; then
+    echo "FAIL: a successful deployment left stale pending transaction state: $name" >&2
+    cat "$pending_file" >&2
+    exit 1
+  fi
   if [[ "$LAST_EXIT_STATUS" -ne 0 ]] &&
     ! cmp -s "$case_dir/expected-existing-outputs.txt" "$case_dir/outputs.txt"; then
     echo "FAIL: workflow outputs changed during a failed deployment: $name" >&2
@@ -673,7 +687,13 @@ assert_invalid_wallet_address_rejected() {
 
 assert_incomplete_forge_output_rejected() {
   local omitted_field="$1"
-  local expected_error='Deployment failed verification: forge create did not report a contract address and transaction hash.'
+  local expected_error
+
+  if [[ "$omitted_field" == "contract address" ]]; then
+    expected_error='Deployment failed verification: forge create did not report a contract address.'
+  else
+    expected_error='Deployment failed verification: forge create did not report a transaction hash.'
+  fi
 
   if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
     ! grep -Fq "$expected_error" "$LAST_CASE_DIR/output.log"; then
@@ -1308,6 +1328,34 @@ if grep -Fq 'cast code' "$LAST_CASE_DIR/calls.log"; then
 fi
 echo "PASS: a missing deployment receipt fails verification after bounded retries"
 
+RESUME_PENDING_FILE="$TEMP_DIR/resume-pending-transaction"
+TEST_PENDING_FILE_OVERRIDE="$RESUME_PENDING_FILE" \
+  run_deploy_case interrupted-receipt-resume-initial 11155111 "$EXPECTED_SIGNER" 0 missing
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  [[ ! -f "$RESUME_PENDING_FILE" ]] ||
+  [[ "$(cat "$RESUME_PENDING_FILE")" != "$EXPECTED_TRANSACTION_HASH" ]] ||
+  [[ "$(stat -c '%a' "$RESUME_PENDING_FILE")" != "600" ]] ||
+  [[ "$(grep -c '^forge create' "$LAST_CASE_DIR/calls.log")" -ne 1 ]]; then
+  echo "FAIL: a broadcast transaction was not saved as private pending state after receipt retries expired" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+TEST_PENDING_FILE_OVERRIDE="$RESUME_PENDING_FILE" \
+  TEST_RESUME_WITHOUT_SIGNER=1 \
+  run_deploy_case interrupted-receipt-resumed 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -ne 0 ]] ||
+  grep -Eq '^forge (test|create) ' "$LAST_CASE_DIR/calls.log" ||
+  [[ "$(grep -c '^cast receipt ' "$LAST_CASE_DIR/calls.log")" -ne 1 ]] ||
+  [[ -e "$RESUME_PENDING_FILE" ]] ||
+  ! grep -Fq 'Resuming verification for pending Sepolia transaction' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: resuming a pending transaction launched another Forge test or deployment, or did not clear verified state" >&2
+  cat "$LAST_CASE_DIR/calls.log" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_verified_record
+echo "PASS: a new run resumes the saved transaction without another Forge deployment or signer"
+
 TEST_RECEIPT_DELAYED_LOOKUPS=1 \
   run_deploy_case delayed-receipt 11155111 "$EXPECTED_SIGNER" 0
 if [[ "$LAST_EXIT_STATUS" -ne 0 ]] ||
@@ -1657,8 +1705,10 @@ TEST_PUBLICATION_FAIL_RECORD_SAVE=1 \
   run_deploy_case failed-deployment-record-save 11155111 "$EXPECTED_SIGNER" 0
 if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
   ! grep -Fq 'saving the deployment record failed' "$LAST_CASE_DIR/output.log" ||
+  [[ ! -f "$LAST_CASE_DIR/pending-transaction" ]] ||
+  [[ "$(cat "$LAST_CASE_DIR/pending-transaction")" != "$EXPECTED_TRANSACTION_HASH" ]] ||
   grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
-  echo "FAIL: a failed deployment-record replacement was not reported as a failed publication" >&2
+  echo "FAIL: a failed deployment-record replacement was not reported or cleared pending recovery state" >&2
   cat "$LAST_CASE_DIR/output.log" >&2
   exit 1
 fi
