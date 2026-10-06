@@ -9,6 +9,11 @@ cd "$SCRIPT_DIR/.."
 
 : "${SEPOLIA_RPC_URL:?Set SEPOLIA_RPC_URL to a Sepolia JSON-RPC endpoint}"
 
+if [[ -z "${SEPOLIA_RPC_URL//[[:space:]]/}" ]]; then
+  echo "Refusing deployment: SEPOLIA_RPC_URL must not contain only whitespace." >&2
+  exit 1
+fi
+
 EXPECTED_TEST_WALLET="0xcc57e262d591d9d93ccafff1fc65d01a753dd82d"
 POOL="0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951"
 SWAP_ROUTER_02="0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
