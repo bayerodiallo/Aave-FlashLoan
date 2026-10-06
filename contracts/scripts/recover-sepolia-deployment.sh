@@ -41,6 +41,8 @@ if ! jq -e '
   .chain_id == "11155111" and
   (.contract_address | type == "string" and test("^0x[[:xdigit:]]{40}$")) and
   (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$")) and
+  (.runtime_code_hash == null or
+    (.runtime_code_hash | type == "string" and test("^0x[[:xdigit:]]{64}$"))) and
   (.run_id | type == "string" and test("^[0-9]+$")) and
   (.commit_sha == null or (.commit_sha | type == "string" and test("^[[:xdigit:]]{40,64}$"))) and
   (.verified_at | type == "string" and test("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"))
@@ -82,6 +84,7 @@ fi
   printf 'chain_id=%s\n' "$(jq -r '.chain_id' "$RECORD_TMP")"
   printf 'contract_address=%s\n' "$(jq -r '.contract_address' "$RECORD_TMP")"
   printf 'transaction_hash=%s\n' "$(jq -r '.transaction_hash' "$RECORD_TMP")"
+  printf 'runtime_code_hash=%s\n' "$(jq -r '.runtime_code_hash // empty' "$RECORD_TMP")"
   printf 'run_id=%s\n' "$(jq -r '.run_id' "$RECORD_TMP")"
   printf 'commit_sha=%s\n' "$(jq -r '.commit_sha // empty' "$RECORD_TMP")"
   printf 'record_path=%s\n' "$RECORD_PATH"

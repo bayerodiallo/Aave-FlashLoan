@@ -499,6 +499,19 @@ verify_immutable_address() {
 verify_immutable_address aavePool "$POOL" "Aave pool"
 verify_immutable_address swapRouter "$SWAP_ROUTER_02" "swap router"
 
+if RUNTIME_CODE_HASH="$(cast keccak "$RUNTIME_CODE" 2>&1)"; then
+  :
+else
+  RUNTIME_CODE_HASH_STATUS=$?
+  echo "Deployment failed verification: could not hash the confirmed runtime code." >&2
+  exit "$RUNTIME_CODE_HASH_STATUS"
+fi
+if [[ ! "$RUNTIME_CODE_HASH" =~ ^0x[[:xdigit:]]{64}$ ]]; then
+  echo "Deployment failed verification: the confirmed runtime code hash was invalid." >&2
+  exit 1
+fi
+RUNTIME_CODE_HASH="${RUNTIME_CODE_HASH,,}"
+
 if ! PUBLICATION_TMP_DIR="$(mktemp -d)"; then
   echo "Deployment results were not published: temporary files could not be created." >&2
   exit 1
@@ -584,6 +597,7 @@ if [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
     --arg chain_id "$POST_DEPLOY_CHAIN_ID" \
     --arg contract_address "$RECEIPT_ADDRESS" \
     --arg transaction_hash "$TRANSACTION_HASH" \
+    --arg runtime_code_hash "$RUNTIME_CODE_HASH" \
     --arg run_id "$RUN_ID" \
     --arg commit_sha "$COMMIT_SHA" \
     --arg verified_at "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
@@ -592,6 +606,7 @@ if [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
       chain_id: $chain_id,
       contract_address: $contract_address,
       transaction_hash: $transaction_hash,
+      runtime_code_hash: $runtime_code_hash,
       run_id: (if $run_id == "" then null else $run_id end),
       commit_sha: (if $commit_sha == "" then null else $commit_sha end),
       verified_at: $verified_at
@@ -602,8 +617,9 @@ if [[ -n "${SEPOLIA_DEPLOYMENT_RECORD:-}" ]]; then
 fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  if ! printf 'chain_id=%s\ncontract_address=%s\ntransaction_hash=%s\n' \
-    "$POST_DEPLOY_CHAIN_ID" "$RECEIPT_ADDRESS" "$TRANSACTION_HASH" > "$OUTPUT_STAGE"; then
+  if ! printf 'chain_id=%s\ncontract_address=%s\ntransaction_hash=%s\nruntime_code_hash=%s\n' \
+    "$POST_DEPLOY_CHAIN_ID" "$RECEIPT_ADDRESS" "$TRANSACTION_HASH" \
+    "$RUNTIME_CODE_HASH" > "$OUTPUT_STAGE"; then
     echo "Deployment results were not published: GitHub step outputs could not be prepared." >&2
     exit 1
   fi
@@ -619,6 +635,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo "- **Chain ID:** \`11155111\`"
     echo "- **Contract address:** \`$RECEIPT_ADDRESS\`"
     echo "- **Transaction:** [\`$TRANSACTION_HASH\`](https://sepolia.etherscan.io/tx/$TRANSACTION_HASH)"
+    echo "- **Runtime code Keccak-256:** \`$RUNTIME_CODE_HASH\`"
   } > "$SUMMARY_STAGE"; then
     echo "Deployment results were not published: the GitHub step summary could not be prepared." >&2
     exit 1

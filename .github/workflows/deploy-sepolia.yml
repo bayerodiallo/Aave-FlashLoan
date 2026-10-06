@@ -21,9 +21,11 @@ jobs:
       chain_id: ${{ steps.deploy.outputs.chain_id || steps.previous.outputs.chain_id }}
       contract_address: ${{ steps.deploy.outputs.contract_address || steps.previous.outputs.contract_address }}
       transaction_hash: ${{ steps.deploy.outputs.transaction_hash || steps.previous.outputs.transaction_hash }}
+      runtime_code_hash: ${{ steps.deploy.outputs.runtime_code_hash || steps.previous.outputs.runtime_code_hash }}
       previous_chain_id: ${{ steps.previous.outputs.chain_id }}
       previous_contract_address: ${{ steps.previous.outputs.contract_address }}
       previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}
+      previous_runtime_code_hash: ${{ steps.previous.outputs.runtime_code_hash }}
       previous_run_id: ${{ steps.previous.outputs.run_id }}
       previous_commit_sha: ${{ steps.previous.outputs.commit_sha }}
     steps:
@@ -92,13 +94,16 @@ jobs:
                 .chain_id == "11155111" and
                 (.run_id == $run_id or .archive_run_id == $run_id) and
                 (.contract_address | type == "string" and test("^0x[[:xdigit:]]{40}$")) and
-                (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$"))
+                (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$")) and
+                (.runtime_code_hash == null or
+                  (.runtime_code_hash | type == "string" and test("^0x[[:xdigit:]]{64}$")))
               ' "$record_path" > /dev/null
 
               {
                 printf 'chain_id=%s\n' "$(jq -r '.chain_id' "$record_path")"
                 printf 'contract_address=%s\n' "$(jq -r '.contract_address' "$record_path")"
                 printf 'transaction_hash=%s\n' "$(jq -r '.transaction_hash' "$record_path")"
+                printf 'runtime_code_hash=%s\n' "$(jq -r '.runtime_code_hash // empty' "$record_path")"
                 printf 'run_id=%s\n' "$(jq -r '.run_id' "$record_path")"
                 printf 'commit_sha=%s\n' "$(jq -r '.commit_sha // empty' "$record_path")"
                 printf 'record_path=%s\n' "$record_path"

@@ -13,12 +13,30 @@ cat > "$STUB_BIN/cast" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf 'cast %s\n' "$*" >> "$TEST_CALL_LOG"
+if [[ "${1-}" == "keccak" ]]; then
+  printf 'cast keccak <runtime-code>\n' >> "$TEST_CALL_LOG"
+else
+  printf 'cast %s\n' "$*" >> "$TEST_CALL_LOG"
+fi
 if [[ -v SEPOLIA_TEST_WALLET_PRIVATE_KEY || -v SIGNING_PRIVATE_KEY ]]; then
   echo "cast inherited signing key" >&2
   exit 2
 fi
 case "${1-}" in
+  keccak)
+    if [[ "$#" -ne 2 || "$2" != "$TEST_RUNTIME_CODE" ]]; then
+      echo "cast keccak did not receive the confirmed runtime bytes" >&2
+      exit 2
+    fi
+    printf 'cast keccak runtime-code-bytes=%s\n' "$(((${#2} - 2) / 2))" >> "$TEST_CALL_LOG"
+    if [[ "$TEST_RUNTIME_HASH_STATUS" -ne 0 ]]; then
+      echo "simulated runtime-code hash failure" >&2
+      exit "$TEST_RUNTIME_HASH_STATUS"
+    fi
+    runtime_code_hash="$("$TEST_REAL_CAST" keccak "$2")"
+    printf '%s\n' "$runtime_code_hash" > "$TEST_RUNTIME_HASH_OUTPUT"
+    printf '%s\n' "${TEST_RUNTIME_HASH_OUTPUT_OVERRIDE:-$runtime_code_hash}"
+    ;;
   chain-id)
     if [[ "$(grep -c '^cast chain-id' "$TEST_CALL_LOG")" -gt 1 ]]; then
       if [[ "$TEST_POST_DEPLOY_CHAIN_ID_STATUS" -ne 0 ]]; then
@@ -313,17 +331,21 @@ EXPECTED_DEPLOYED_BYTECODE="$(
   jq -er '.deployedBytecode.object' \
     "$SCRIPT_DIR/../out/AaveV3LeverageFlashLoan.sol/AaveV3LeverageFlashLoan.json"
 )"
+EXPECTED_RUNTIME_CODE_HASH="$(cast keccak "$EXPECTED_DEPLOYED_BYTECODE")"
 LAST_CASE_DIR=""
 LAST_EXIT_STATUS=0
+LAST_RUNTIME_CODE_HASH=""
 
 for workflow_binding in \
   'id: deploy' \
   'chain_id: ${{ steps.deploy.outputs.chain_id || steps.previous.outputs.chain_id }}' \
   'contract_address: ${{ steps.deploy.outputs.contract_address || steps.previous.outputs.contract_address }}' \
   'transaction_hash: ${{ steps.deploy.outputs.transaction_hash || steps.previous.outputs.transaction_hash }}' \
+  'runtime_code_hash: ${{ steps.deploy.outputs.runtime_code_hash || steps.previous.outputs.runtime_code_hash }}' \
   'previous_chain_id: ${{ steps.previous.outputs.chain_id }}' \
   'previous_contract_address: ${{ steps.previous.outputs.contract_address }}' \
   'previous_transaction_hash: ${{ steps.previous.outputs.transaction_hash }}' \
+  'previous_runtime_code_hash: ${{ steps.previous.outputs.runtime_code_hash }}' \
   'name: verified-sepolia-deployment' \
   'path: contracts/deployment-record.json' \
   'actions: read' \
@@ -342,6 +364,7 @@ for workflow_feature in \
   'steps.archive.outcome == '\''failure'\''' \
   'SEPOLIA_VERIFIED_ARCHIVE_FAILURE=' \
   'if: steps.previous.outputs.recovered != '\''true'\''' \
+  '.runtime_code_hash == null or' \
   'recover-sepolia-deployment.sh'; do
   if ! grep -Fq -- "$workflow_feature" "$WORKFLOW_FILE"; then
     echo "FAIL: the Sepolia workflow is missing persisted-record behavior: $workflow_feature" >&2
@@ -349,11 +372,36 @@ for workflow_feature in \
   fi
 done
 
+archive_record_dir="$TEMP_DIR/archive-validation"
+mkdir -p "$archive_record_dir"
+printf '{"schema_version":1,"chain_id":"11155111","contract_address":"%s","transaction_hash":"%s","run_id":"4242"}\n' \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" \
+  > "$archive_record_dir/legacy.json"
+printf '{"schema_version":1,"chain_id":"11155111","contract_address":"%s","transaction_hash":"%s","runtime_code_hash":"%s","run_id":"4242"}\n' \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" "$EXPECTED_RUNTIME_CODE_HASH" \
+  > "$archive_record_dir/current.json"
+for archive_record in "$archive_record_dir/legacy.json" "$archive_record_dir/current.json"; do
+  if ! jq -e --arg run_id "4242" '
+    .schema_version == 1 and
+    .chain_id == "11155111" and
+    (.run_id == $run_id or .archive_run_id == $run_id) and
+    (.contract_address | type == "string" and test("^0x[[:xdigit:]]{40}$")) and
+    (.transaction_hash | type == "string" and test("^0x[[:xdigit:]]{64}$")) and
+    (.runtime_code_hash == null or
+      (.runtime_code_hash | type == "string" and test("^0x[[:xdigit:]]{64}$")))
+  ' "$archive_record" > /dev/null; then
+    echo "FAIL: the workflow archive reader rejected a valid current or legacy record" >&2
+    cat "$archive_record" >&2
+    exit 1
+  fi
+done
+echo "PASS: workflow archive validation accepts both current and legacy deployment records"
+
 recovery_case="$TEMP_DIR/recovery"
 mkdir -p "$recovery_case"
 : > "$recovery_case/outputs.txt"
-printf 'deploy\tFail clearly if verified deployment archiving fails\t2026-10-04T12:00:00Z\tSEPOLIA_VERIFIED_ARCHIVE_FAILURE={"schema_version":1,"chain_id":"11155111","contract_address":"%s","transaction_hash":"%s","run_id":"4242","commit_sha":"abcdef0123456789abcdef0123456789abcdef01","verified_at":"2026-10-04T11:59:00Z"}\n' \
-  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" \
+printf 'deploy\tFail clearly if verified deployment archiving fails\t2026-10-04T12:00:00Z\tSEPOLIA_VERIFIED_ARCHIVE_FAILURE={"schema_version":1,"chain_id":"11155111","contract_address":"%s","transaction_hash":"%s","runtime_code_hash":"%s","run_id":"4242","commit_sha":"abcdef0123456789abcdef0123456789abcdef01","verified_at":"2026-10-04T11:59:00Z"}\n' \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" "$EXPECTED_RUNTIME_CODE_HASH" \
   > "$recovery_case/failed-run.log"
 if ! bash "$SCRIPT_DIR/recover-sepolia-deployment.sh" \
   "$recovery_case/failed-run.log" \
@@ -367,6 +415,7 @@ for expected in \
   'chain_id=11155111' \
   "contract_address=$EXPECTED_DEPLOYED_ADDRESS" \
   "transaction_hash=$EXPECTED_TRANSACTION_HASH" \
+  "runtime_code_hash=$EXPECTED_RUNTIME_CODE_HASH" \
   'run_id=4242' \
   'commit_sha=abcdef0123456789abcdef0123456789abcdef01' \
   'recovered=true'; do
@@ -379,8 +428,10 @@ done
 if ! jq -e \
   --arg address "$EXPECTED_DEPLOYED_ADDRESS" \
   --arg transaction "$EXPECTED_TRANSACTION_HASH" \
+  --arg runtime_hash "$EXPECTED_RUNTIME_CODE_HASH" \
   '.schema_version == 1 and .chain_id == "11155111" and
    .contract_address == $address and .transaction_hash == $transaction and
+   .runtime_code_hash == $runtime_hash and
    .run_id == "4242" and .archive_run_id == "5252" and
    .commit_sha == "abcdef0123456789abcdef0123456789abcdef01"' \
   "$recovery_case/deployment-record.json" > /dev/null; then
@@ -393,6 +444,29 @@ if grep -Fq "$TEST_PRIVATE_KEY" "$recovery_case/deployment-record.json"; then
   exit 1
 fi
 echo "PASS: a verified deployment is loaded from an archive-failure log without another deployment"
+
+legacy_recovery_case="$recovery_case/legacy"
+mkdir -p "$legacy_recovery_case"
+: > "$legacy_recovery_case/outputs.txt"
+printf 'deploy\tFail clearly if verified deployment archiving fails\t2026-10-04T12:00:00Z\tSEPOLIA_VERIFIED_ARCHIVE_FAILURE={"schema_version":1,"chain_id":"11155111","contract_address":"%s","transaction_hash":"%s","run_id":"4242","commit_sha":"abcdef0123456789abcdef0123456789abcdef01","verified_at":"2026-10-04T11:59:00Z"}\n' \
+  "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" \
+  > "$legacy_recovery_case/failed-run.log"
+if ! bash "$SCRIPT_DIR/recover-sepolia-deployment.sh" \
+  "$legacy_recovery_case/failed-run.log" \
+  5254 \
+  "$legacy_recovery_case/outputs.txt" \
+  "$legacy_recovery_case/deployment-record.json"; then
+  echo "FAIL: a legacy verified deployment without a runtime hash could not be recovered" >&2
+  exit 1
+fi
+if ! grep -Fqx 'runtime_code_hash=' "$legacy_recovery_case/outputs.txt" ||
+  jq -e 'has("runtime_code_hash")' "$legacy_recovery_case/deployment-record.json" > /dev/null; then
+  echo "FAIL: recovering a legacy deployment did not preserve its missing runtime hash" >&2
+  cat "$legacy_recovery_case/outputs.txt" >&2
+  cat "$legacy_recovery_case/deployment-record.json" >&2
+  exit 1
+fi
+echo "PASS: a legacy verified deployment without a runtime hash remains recoverable"
 
 printf 'deploy\tRun deployment\t2026-10-04T12:00:00Z\tDeployment failed before artifact upload\n' \
   > "$recovery_case/no-marker.log"
@@ -503,6 +577,10 @@ run_deploy_case() {
     TEST_EXTRA_DEPLOYED_ADDRESS="$extra_deployed_address" \
     TEST_EXTRA_TRANSACTION_HASH="$extra_transaction_hash" \
     TEST_RUNTIME_CODE="$runtime_code" \
+    TEST_RUNTIME_HASH_STATUS="${TEST_RUNTIME_HASH_STATUS:-0}" \
+    TEST_RUNTIME_HASH_OUTPUT="$case_dir/runtime-code-hash.txt" \
+    TEST_RUNTIME_HASH_OUTPUT_OVERRIDE="${TEST_RUNTIME_HASH_OUTPUT_OVERRIDE:-}" \
+    TEST_REAL_CAST="$(command -v cast)" \
     TEST_EXPECTED_RUNTIME_CODE="$EXPECTED_DEPLOYED_BYTECODE" \
     TEST_IMMUTABLE_POOL="$immutable_pool" \
     TEST_IMMUTABLE_SWAP_ROUTER="$immutable_swap_router" \
@@ -532,6 +610,10 @@ run_deploy_case() {
   fi
 
   LAST_CASE_DIR="$case_dir"
+  LAST_RUNTIME_CODE_HASH=""
+  if [[ -f "$case_dir/runtime-code-hash.txt" ]]; then
+    LAST_RUNTIME_CODE_HASH="$(cat "$case_dir/runtime-code-hash.txt")"
+  fi
   cat "$case_dir/stdout.log" "$case_dir/stderr.log" > "$case_dir/output.log"
   if [[ "$chain_id" == "11155111" && "$chain_id_status" -eq 0 &&
     "$keystore_import_status" -eq 0 &&
@@ -841,7 +923,8 @@ assert_verified_summary() {
     '## Sepolia deployment verified' \
     '**Chain ID:** `11155111`' \
     "**Contract address:** \`$EXPECTED_DEPLOYED_ADDRESS\`" \
-    "**Transaction:** [\`$EXPECTED_TRANSACTION_HASH\`](https://sepolia.etherscan.io/tx/$EXPECTED_TRANSACTION_HASH)"; do
+    "**Transaction:** [\`$EXPECTED_TRANSACTION_HASH\`](https://sepolia.etherscan.io/tx/$EXPECTED_TRANSACTION_HASH)" \
+    "**Runtime code Keccak-256:** \`$LAST_RUNTIME_CODE_HASH\`"; do
     if ! grep -Fq -- "$expected" "$summary_file"; then
       echo "FAIL: the verified deployment summary is missing: $expected" >&2
       cat "$summary_file" >&2
@@ -858,8 +941,15 @@ assert_verified_summary() {
 assert_verified_outputs() {
   local expected_outputs="$LAST_CASE_DIR/expected-outputs.txt"
 
-  printf 'chain_id=11155111\ncontract_address=%s\ntransaction_hash=%s\n' \
-    "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" > "$expected_outputs"
+  if [[ "$(grep -c '^cast keccak <runtime-code>$' "$LAST_CASE_DIR/calls.log")" -ne 1 ]]; then
+    echo "FAIL: the confirmed runtime code was not hashed exactly once" >&2
+    cat "$LAST_CASE_DIR/calls.log" >&2
+    exit 1
+  fi
+
+  printf 'chain_id=11155111\ncontract_address=%s\ntransaction_hash=%s\nruntime_code_hash=%s\n' \
+    "$EXPECTED_DEPLOYED_ADDRESS" "$EXPECTED_TRANSACTION_HASH" \
+    "$LAST_RUNTIME_CODE_HASH" > "$expected_outputs"
   if ! diff -u "$expected_outputs" "$LAST_CASE_DIR/outputs.txt"; then
     echo "FAIL: workflow outputs did not contain the verified Sepolia deployment details" >&2
     exit 1
@@ -877,12 +967,14 @@ assert_verified_record() {
   if ! jq -e \
     --arg address "$EXPECTED_DEPLOYED_ADDRESS" \
     --arg transaction "$EXPECTED_TRANSACTION_HASH" \
+    --arg runtime_hash "$LAST_RUNTIME_CODE_HASH" \
     --arg run_id "4242" \
     --arg commit_sha "abcdef0123456789abcdef0123456789abcdef01" \
     '.schema_version == 1 and
      .chain_id == "11155111" and
      .contract_address == $address and
      .transaction_hash == $transaction and
+     .runtime_code_hash == $runtime_hash and
      .run_id == $run_id and
      .commit_sha == $commit_sha and
      (.verified_at | type == "string" and test("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"))' \
@@ -1551,6 +1643,30 @@ assert_verified_outputs
 assert_verified_summary
 assert_verified_record
 echo "PASS: valid even-length runtime code confirms the deployment"
+
+TEST_RUNTIME_HASH_STATUS=9 \
+  run_deploy_case failed-runtime-code-hash 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -ne 9 ]] ||
+  ! grep -Fq 'could not hash the confirmed runtime code' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a failed runtime-code hash was accepted or reported unclearly" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a failed runtime-code hash"
+echo "PASS: a failed runtime-code hash publishes no deployment results"
+
+TEST_RUNTIME_HASH_OUTPUT_OVERRIDE=not-a-keccak-hash \
+  run_deploy_case malformed-runtime-code-hash 11155111 "$EXPECTED_SIGNER" 0
+if [[ "$LAST_EXIT_STATUS" -eq 0 ]] ||
+  ! grep -Fq 'the confirmed runtime code hash was invalid' "$LAST_CASE_DIR/output.log" ||
+  grep -Fq 'Deployment confirmed on Sepolia:' "$LAST_CASE_DIR/output.log"; then
+  echo "FAIL: a malformed runtime-code hash was accepted or reported unclearly" >&2
+  cat "$LAST_CASE_DIR/output.log" >&2
+  exit 1
+fi
+assert_no_summary "a malformed runtime-code hash"
+echo "PASS: a malformed runtime-code hash publishes no deployment results"
 
 MISMATCHED_RUNTIME_CODE="$(
   python3 - "$EXPECTED_DEPLOYED_BYTECODE" <<'PY'
